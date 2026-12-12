@@ -243,6 +243,16 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "SPIN_ACTION_ANGULAR_SPEED": 2.2,
     "SPIN_ACTION_RANDOM_CHANCE": 0.015,
     "SPIN_ACTION_COOLDOWN_MS": 8000,
+    # 小动作：翻跟头 / 蹦跳 / 伸懒腰 / 发晕
+    "FLIP_DURATION_MS": 720,
+    "FLIP_CHANCE": 0.03,
+    "JUMP_DURATION_MS": 620,
+    "JUMP_HEIGHT": 22,
+    "JUMP_CHANCE": 0.04,
+    "STRETCH_DURATION_MS": 1400,
+    "STRETCH_CHANCE": 0.03,
+    "DIZZY_DURATION_MS": 1200,
+    "DIZZY_AFTER_FLING_CHANCE": 0.65,
     # 多猫联机
     "ENABLE_MULTICAT_NET": True,
     "MULTICAT_PORT": 58231,
@@ -283,6 +293,10 @@ STATE_SIT_ON_CURSOR = "sit_cursor"
 STATE_SIT_APPROACH = "sit_approach"
 STATE_SPIN_ACTION = "spin_action"
 STATE_FLUNG = "flung"
+STATE_FLIP = "flip"
+STATE_JUMP = "jump"
+STATE_STRETCH = "stretch"
+STATE_DIZZY = "dizzy"
 
 IDLE_SUB_STATIC = "idle_static"
 IDLE_SUB_LOOK = "idle_look"
@@ -302,6 +316,9 @@ DIR_FALLBACK = {
 }
 QUIET_STATES = (STATE_SLEEP, STATE_IDLE, STATE_PET, STATE_SCRATCH,
                 STATE_GROOM, STATE_PLAY, STATE_SPIN_ACTION)
+ACTION_STATES = (STATE_FLIP, STATE_JUMP, STATE_STRETCH, STATE_DIZZY)
+ACTION_MODE = {STATE_FLIP: "flip", STATE_JUMP: "jump",
+               STATE_STRETCH: "stretch", STATE_DIZZY: "dizzy"}
 
 
 # ---------------------------------------------------------------- Win32 工具
@@ -720,7 +737,9 @@ class SpriteBank:
         self.play: List[ImageTk.PhotoImage] = []
         self.extra_idle: List[ImageTk.PhotoImage] = []
         self.special: Dict[str, ImageTk.PhotoImage] = {}
-        self.masks: Dict[int, bytes] = {}   # PhotoImage id -> 1 位轮廓掩码（Linux SHAPE 用）
+        self.masks: Dict[int, Tuple[bytes, int, int]] = {}   # PhotoImage id -> 1 位轮廓掩码（Linux SHAPE 用）
+        self.raw: Dict[str, List[Image.Image]] = {}   # 原图，用来现算变形帧
+        self.variants: Dict[tuple, List[ImageTk.PhotoImage]] = {}   # 变形帧缓存
         self.count = 0
         self._load()
 
@@ -762,6 +781,54 @@ class SpriteBank:
     def mask_of(self, photo: Optional[ImageTk.PhotoImage]) -> Optional[Tuple[bytes, int, int]]:
         return self.masks.get(id(photo)) if photo is not None else None
 
+    def variant(self, key: str, mode: str, steps: int = 9) -> List[ImageTk.PhotoImage]:
+        """用现成素材现算变形帧（翻跟头/蹦跳/伸懒腰/发晕），不额外占盘。"""
+        ck = (key, mode, int(steps))
+        cached = self.variants.get(ck)
+        if cached is not None:
+            return cached
+        src = self.raw.get(key) or []
+        if not src:
+            self.variants[ck] = []
+            return []
+        base = src[0]
+        # t 取 [0,1) 等分，避免首尾帧重复
+        out: List[ImageTk.PhotoImage] = [
+            self._prepare(self._morph(base, mode, i / float(steps))) for i in range(steps)]
+        self.variants[ck] = out
+        return out
+
+    @staticmethod
+    def _morph(base: Image.Image, mode: str, t: float) -> Image.Image:
+        """把一帧素材变形；画布尺寸不变，脚底对齐。"""
+        w, h = base.size
+        if mode == "flip":
+            # 像素图整圈旋转会糊成一团，改用「压扁 → 上下翻过去 → 弹回」，
+            # 每帧都是原图逐像素的等比缩放/翻转，轮廓不会走样。
+            phase = min(0.999, max(0.0, t)) * 2.0 * math.pi
+            flat = abs(math.cos(phase))                     # 1 → 0 → 1
+            body = base.transpose(Image.FLIP_TOP_BOTTOM) if t >= 0.5 else base
+            nh = max(2, int(round(h * flat)))
+            shrunk = body.resize((w, nh), Image.NEAREST)
+            canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            canvas.paste(shrunk, (0, (h - nh) // 2), shrunk)
+            return canvas
+        if mode == "dizzy":
+            return base.rotate(math.sin(t * math.tau) * 18.0, resample=Image.NEAREST, expand=False)
+        if mode == "stretch":
+            s = math.sin(t * math.pi)
+            nw, nh = int(round(w * (1.0 + 0.34 * s))), int(round(h * (1.0 - 0.24 * s)))
+        elif mode == "jump":
+            s = math.sin(t * math.pi)
+            nw, nh = int(round(w * (1.0 + 0.16 * s))), int(round(h * (1.0 - 0.18 * s)))
+        else:
+            return base
+        nw, nh = max(1, min(w, nw)), max(1, min(h, nh))
+        canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        shrunk = base.resize((nw, nh), Image.NEAREST)
+        canvas.paste(shrunk, ((w - nw) // 2, h - nh), shrunk)
+        return canvas
+
     def _load(self) -> None:
         if not self.folder.exists():
             print(f"[WARN] 素材目录不存在: {self.folder}")
@@ -781,6 +848,7 @@ class SpriteBank:
         for key in raw:
             raw[key].sort(key=lambda t: t[0])
 
+        self.raw = {k: [im for _, im in v] for k, v in raw.items()}
         for base, items in raw.items():
             if base in ("text", "no", "mouse"):
                 continue          # 光标包用的图标，不当成猫的动作帧
@@ -1212,6 +1280,13 @@ class GnekoPet:
         self.spin_angle = 0.0
         self.spin_timer = 0.0
         self.spin_cooldown = 0.0
+        # 小动作
+        self.action_t = 0.0
+        self.action_dur = 1.0
+        self.action_mode = ""
+        self.jump_base_y = 0.0
+        self.jump_active = False
+        self._dizzy_after_stun = False
 
         # 拖动
         self.is_dragging = False
@@ -1405,6 +1480,9 @@ class GnekoPet:
         self.menu.add_command(label="叫醒它", command=self.wake_up)
         self.menu.add_command(label="回到鼠标处", command=self.jump_to_cursor)
         self.menu.add_command(label="转个圈", command=self.trigger_spin_action)
+        self.menu.add_command(label="翻个跟头", command=self.trigger_flip)
+        self.menu.add_command(label="跳一下", command=self.trigger_jump)
+        self.menu.add_command(label="伸懒腰", command=self.trigger_stretch)
         self.menu.add_separator()
         # 皮肤：预制素材包 + 原版
         skin_menu = tk.Menu(self.menu, tearoff=0)
@@ -1644,6 +1722,7 @@ class GnekoPet:
 
     def on_drag_start(self, event) -> None:
         self.is_dragging = True
+        self._cancel_actions()
         self.state = STATE_PET
         self.drag_start = (event.x_root, event.y_root)
         self.win_start = (self.x, self.y)
@@ -1731,6 +1810,7 @@ class GnekoPet:
             # 落地摔懵一下，再爬起来
             self.state = STATE_PET
             self.stun_timer = float(self.cfg["FLING_STUN_MS"])
+            self._dizzy_after_stun = True
             self.say("哎哟")
 
     def on_right_click(self, event) -> None:
@@ -1885,7 +1965,9 @@ class GnekoPet:
             self.net.send(self.x, self.y)
         self.bubble.tick()
 
-        if self.state == STATE_SPIN_ACTION:
+        if self.state in ACTION_STATES:
+            self._update_action()
+        elif self.state == STATE_SPIN_ACTION:
             self._update_spin()
         elif self.state == STATE_FLUNG:
             self._update_fling()
@@ -1950,6 +2032,98 @@ class GnekoPet:
         else:
             self.energy += self.cfg["ENERGY_REGEN_IDLE"] * self.k
         self.energy = max(0.0, min(float(self.cfg["ENERGY_MAX"]), self.energy))
+
+    # ---------------- 小动作：翻跟头 / 蹦跳 / 伸懒腰 / 发晕 ----------------
+    def _action_progress(self) -> float:
+        return max(0.0, min(1.0, self.action_t / max(1.0, self.action_dur)))
+
+    def _start_action(self, state: str, duration_ms: float) -> None:
+        self.state = state
+        self.action_t = 0.0
+        self.action_dur = max(1.0, float(duration_ms))
+        self.action_mode = ACTION_MODE.get(state, "")
+        self.frame_idx = 0
+        self.anim_tick = 0.0
+        self.is_chase_mode = False            # 自己玩，先不追鼠标
+        self.chase_sub_mode = CHASE_SUB_NORMAL
+
+    def _end_action(self) -> None:
+        if self.jump_active:
+            self.y = self.jump_base_y
+            self.jump_active = False
+            self.clamp_position()
+        self.state = STATE_IDLE
+        self.idle_sub_state = IDLE_SUB_LOOK
+        self.idle_timer = self._rand_idle()
+        self.action_t = 0.0
+
+    def _cancel_actions(self) -> None:
+        """被拖拽或被打断时把动作收干净，别让窗口卡在悬空位置。"""
+        if self.state in ACTION_STATES:
+            self.state = STATE_IDLE
+            self.idle_sub_state = IDLE_SUB_STATIC
+            self.idle_timer = self._rand_idle()
+        if self.jump_active:
+            self.y = self.jump_base_y
+            self.jump_active = False
+            self.clamp_position()
+
+    def _busy_with_action(self) -> bool:
+        return (self.is_dragging or self.state in ACTION_STATES
+                or self.state == STATE_SPIN_ACTION or self.state == STATE_FLUNG)
+
+    def trigger_flip(self) -> None:
+        if self._busy_with_action():
+            return
+        self._start_action(STATE_FLIP, self.cfg["FLIP_DURATION_MS"])
+        self.say("翻跟头")
+
+    def trigger_jump(self) -> None:
+        if self._busy_with_action():
+            return
+        self.jump_base_y = self.y
+        self.jump_active = True
+        self._start_action(STATE_JUMP, self.cfg["JUMP_DURATION_MS"])
+        self.say("跳一个")
+
+    def trigger_stretch(self) -> None:
+        if self._busy_with_action():
+            return
+        self._start_action(STATE_STRETCH, self.cfg["STRETCH_DURATION_MS"])
+        self.say("伸个懒腰")
+
+    def trigger_dizzy(self) -> None:
+        if self.is_dragging or self.state in ACTION_STATES:
+            return
+        self.jump_active = False
+        self._start_action(STATE_DIZZY, self.cfg["DIZZY_DURATION_MS"])
+        self.say("晕…")
+
+    def _try_random_action(self) -> bool:
+        """发呆时的随机小动作；返回 True 表示这一拍已被它接管。"""
+        flip = float(self.cfg["FLIP_CHANCE"])
+        jump = flip + float(self.cfg["JUMP_CHANCE"])
+        stretch = jump + float(self.cfg["STRETCH_CHANCE"])
+        roll = random.random()
+        if roll < flip:
+            self.trigger_flip()
+        elif roll < jump:
+            self.trigger_jump()
+        elif roll < stretch:
+            self.trigger_stretch()
+        else:
+            return False
+        return self.state in ACTION_STATES
+
+    def _update_action(self) -> None:
+        self.action_t += self.dt
+        if self.state == STATE_JUMP:
+            # 抛物线：起跳 → 顶点 → 落回原位
+            hop = math.sin(self._action_progress() * math.pi) * float(self.cfg["JUMP_HEIGHT"])
+            self.y = self.jump_base_y - hop
+            self.clamp_position()
+        if self.action_t >= self.action_dur:
+            self._end_action()
 
     def _update_spin(self) -> None:
         self.spin_timer -= self.dt
@@ -2113,6 +2287,10 @@ class GnekoPet:
                 self.state = STATE_IDLE
                 self.idle_sub_state = IDLE_SUB_LOOK
                 self.idle_timer = self._rand_idle()
+                if self._dizzy_after_stun:
+                    self._dizzy_after_stun = False
+                    if random.random() < float(self.cfg["DIZZY_AFTER_FLING_CHANCE"]):
+                        self.trigger_dizzy()
         if self.state == STATE_IDLE:
             self._tick_idle()
         elif self.state == STATE_GROOM:
@@ -2171,6 +2349,8 @@ class GnekoPet:
             return
         if self.spin_cooldown <= 0 and random.random() < self.cfg["SPIN_ACTION_RANDOM_CHANCE"]:
             self.trigger_spin_action()
+            return
+        if self._try_random_action():
             return
 
         mx, my = get_cursor_pos()
@@ -2351,6 +2531,12 @@ class GnekoPet:
             self.frame_idx = (self.frame_idx + 1) % 32
 
     def _select_frame(self) -> Optional[ImageTk.PhotoImage]:
+        if self.state in ACTION_STATES:
+            frames = self.bank.variant("awake", self.action_mode or "flip", 9)
+            if frames:
+                idx = min(len(frames) - 1,
+                          max(0, int(self._action_progress() * len(frames))))
+                return frames[idx]
         if self.state == STATE_PET:
             return self.bank.special.get("pet") or self._walk_frame()
         if self.state == STATE_SPIN_ACTION:

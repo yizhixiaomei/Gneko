@@ -183,7 +183,10 @@ Changes are written back to `Gneko_config.json`.
 
 ## Behaviour
 
-State machine: `idle / walk / pet / scratch / groom / sleep / play / avoid / sit_approach / sit_cursor / spin_action / flung`
+State machine: `idle / walk / pet / scratch / groom / sleep / play / avoid / sit_approach / sit_cursor / spin_action / flung / flip / jump / stretch / dizzy`
+
+While idling it now puts on a show: flip over (`flip`, squashed then rolled over), hop (`jump`, the window follows a 22px parabola), stretch (`stretch`), and get dizzy after being flung (`dizzy`). These add **no new art**: every frame is derived from the `awake` frame at runtime (resize/flip/slight rotation) and cached in `SpriteBank.variant()`, so the cost is paid once. The window shape mask goes through `_prepare()` as well, so the XShape outline follows.
+Right-click menu: `Spin around / Flip over / Hop / Stretch`; the dizzy one only fires by chance after a fling.
 
 Chasing has four personalities; a sub-mode sticks for 0.9–2.6 s instead of being re-rolled every frame (so its path doesn't jitter):
 

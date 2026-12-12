@@ -183,7 +183,10 @@ pwsh -File tools\build_exe.ps1 -Entry Gneko_en.py -Name Gneko-en   # 英文版
 
 ## 行为
 
-状态机：`idle / walk / pet / scratch / groom / sleep / play / avoid / sit_approach / sit_cursor / spin_action / flung`
+状态机：`idle / walk / pet / scratch / groom / sleep / play / avoid / sit_approach / sit_cursor / spin_action / flung / flip / jump / stretch / dizzy`
+
+发呆时会自己加戏：翻跟头（`flip`，压扁上下翻过去）、蹦跳（`jump`，窗口按抛物线起落 22px）、伸懒腰（`stretch`）、被甩飞后爬起来发晕（`dizzy`）。这些动作**不占新的美术资源**，全部由 `awake` 帧实时变形出来（缩放/翻转/小幅旋转），在 `SpriteBank.variant()` 里缓存，第一次触发时算一次就够了；窗口形状掩码同样走 `_prepare()`，所以 Linux 下 XShape 轮廓也跟着变。
+右键菜单：`转个圈 / 翻个跟头 / 跳一下 / 伸懒腰`，晕眩只在被甩飞后按概率触发。
 
 追鼠标分四种性格，每 0.9–2.6 秒才重掷一次（不会每帧乱跳把走位抖成筛子）：
 
