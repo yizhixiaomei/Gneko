@@ -188,6 +188,8 @@ State machine: `idle / walk / pet / scratch / groom / sleep / play / avoid / sit
 While idling it now puts on a show: flip over (`flip`, squashed then rolled over), hop (`jump`, the window follows a 22px parabola), stretch (`stretch`), and get dizzy after being flung (`dizzy`). These add **no new art**: every frame is derived from the `awake` frame at runtime (resize/flip/slight rotation) and cached in `SpriteBank.variant()`, so the cost is paid once. The window shape mask goes through `_prepare()` as well, so the XShape outline follows.
 Right-click menu: `Spin around / Flip over / Hop / Stretch`; the dizzy one only fires by chance after a fling.
 
+**Laser pointer**: pick it from the right-click menu or press `Ctrl+Alt+L` and an 18px red dot pops out. The dot lives in its own always-on-top window (colour-key transparency plus `WS_EX_TRANSPARENT` click-through on Windows, a circular XShape mask on Linux) and flies in a straight line, bouncing off the screen / work-area edges. Once it appears the cat treats it as prey: energy and interest decay are ignored, no coy trailing, plus an extra speed boost (`LASER_CHASE_SPEED_MULT`) and no slow-down or target smoothing near the dot - without that it could never catch a moving target. Each catch makes the dot dart somewhere else; after `LASER_MAX_CATCH` catches, or `LASER_LIFETIME_SEC` seconds, the round ends. The dot never swallows your clicks.
+
 Chasing has four personalities; a sub-mode sticks for 0.9–2.6 s instead of being re-rolled every frame (so its path doesn't jitter):
 
 | Sub-mode | Behaviour |

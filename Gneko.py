@@ -253,6 +253,13 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "STRETCH_CHANCE": 0.03,
     "DIZZY_DURATION_MS": 1200,
     "DIZZY_AFTER_FLING_CHANCE": 0.65,
+    # 激光笔
+    "LASER_ENABLE": True,
+    "LASER_DOT_SIZE": 18,
+    "LASER_SPEED": 150.0,
+    "LASER_LIFETIME_SEC": 20.0,
+    "LASER_MAX_CATCH": 6,
+    "LASER_CHASE_SPEED_MULT": 3.0,
     # 多猫联机
     "ENABLE_MULTICAT_NET": True,
     "MULTICAT_PORT": 58231,
@@ -1032,6 +1039,176 @@ class Bubble:
             pass
 
 
+# ---------------------------------------------------------------- 激光笔
+
+class LaserDot:
+    """鼠标手里的激光笔：一颗贴着桌面乱窜的小红点，撞到屏幕边缘就弹回来。"""
+
+    def __init__(self, root: tk.Tk, cfg: Dict[str, Any]):
+        self.cfg = cfg
+        self.key = str(cfg.get("KEY_COLOR", "#ff00ff"))
+        self.size = int(cfg.get("LASER_DOT_SIZE", 18))
+        self.win = tk.Toplevel(root)
+        self.win.overrideredirect(True)
+        self.win.attributes("-topmost", True)
+        try:
+            self.win.attributes("-toolwindow", True)      # Windows：别进任务栏
+        except Exception:
+            pass
+        if not IS_LINUX:
+            try:
+                self.win.attributes("-transparentcolor", self.key)
+            except Exception:
+                pass
+        self.win.configure(bg=self.key)
+        self.canvas = tk.Canvas(self.win, width=self.size, height=self.size,
+                                bg=self.key, highlightthickness=0, bd=0)
+        self.canvas.pack()
+        self._draw()
+        self.win.withdraw()
+
+        self.active = False
+        self.x = 0.0
+        self.y = 0.0
+        self.vx = 0.0
+        self.vy = 0.0
+        self.life = 0.0
+        self.catches = 0
+
+    # ---------------- 外观 ----------------
+    def _draw(self) -> None:
+        s = self.size
+        pad = max(1, s // 9)
+        self.canvas.create_oval(0, 0, s - 1, s - 1, fill="#c1121f", outline="")
+        self.canvas.create_oval(pad, pad, s - 1 - pad, s - 1 - pad, fill="#ff2d2d", outline="")
+        mid = pad + max(1, s // 8)
+        self.canvas.create_oval(mid, mid, s - 1 - mid, s - 1 - mid, fill="#ffd6d6", outline="")
+
+    def _circle_mask(self) -> bytes:
+        n = self.size
+        radius = n / 2.0 - 0.5
+        rows = []
+        for y in range(n):
+            row = bytearray((n + 7) // 8)
+            for x in range(n):
+                dx, dy = x + 0.5 - n / 2.0, y + 0.5 - n / 2.0
+                if dx * dx + dy * dy <= radius * radius:
+                    row[x >> 3] |= 0x80 >> (x & 7)
+            rows.append(bytes(row))
+        return b"".join(rows)
+
+    def _apply_shape(self) -> None:
+        if not IS_LINUX:
+            return
+        s = x11()
+        if s is None:
+            return
+        try:
+            s.shape(int(self.win.winfo_id()), self._circle_mask(),
+                    self.size, self.size, True)
+        except Exception:
+            pass
+
+    # ---------------- 运动 ----------------
+    @property
+    def speed(self) -> float:
+        return math.hypot(self.vx, self.vy)
+
+    def centre(self) -> Tuple[int, int]:
+        return (int(self.x + self.size / 2.0), int(self.y + self.size / 2.0))
+
+    def _place(self) -> None:
+        try:
+            self.win.geometry(f"+{int(round(self.x))}+{int(round(self.y))}")
+        except Exception:
+            pass
+
+    def start(self, px: float, py: float) -> None:
+        vx0, vy0, vw, vh = virtual_screen()
+        self.size = int(self.cfg.get("LASER_DOT_SIZE", 18))
+        self.x = max(float(vx0), min(px - self.size / 2.0, float(vx0 + vw - self.size)))
+        self.y = max(float(vy0), min(py - self.size / 2.0, float(vy0 + vh - self.size)))
+        spd = float(self.cfg.get("LASER_SPEED", 620.0))
+        ang = random.uniform(0.0, math.tau)
+        self.vx, self.vy = math.cos(ang) * spd, math.sin(ang) * spd
+        self.life = float(self.cfg.get("LASER_LIFETIME_SEC", 20.0))
+        self.catches = 0
+        self.active = True
+        self.win.deiconify()
+        self.win.lift()
+        self.win.update_idletasks()
+        self._place()
+        self._apply_shape()
+        # 小红点不该抢点击：整个窗口设成点击穿透 + 置顶
+        if IS_WIN:
+            try:
+                u = ctypes.windll.user32
+                hwnd = int(u.GetParent(self.win.winfo_id())) or int(self.win.winfo_id())
+                GWL_EXSTYLE = -20
+                ex = u.GetWindowLongW(hwnd, GWL_EXSTYLE)
+                u.SetWindowLongW(hwnd, GWL_EXSTYLE, ex | 0x00000020 | 0x00000008)
+                u.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0010 | 0x0002)
+            except Exception:
+                pass
+
+    def update(self, dt_ms: float, bounds: Tuple[int, int, int, int]) -> bool:
+        if not self.active:
+            return False
+        dt_s = max(0.0, float(dt_ms)) / 1000.0
+        self.life -= dt_s
+        x0, y0, x1, y1 = bounds
+        self.x += self.vx * dt_s
+        self.y += self.vy * dt_s
+        # 撞到屏幕/工作区边缘就反弹
+        if self.x <= x0:
+            self.x = float(x0)
+            self.vx = abs(self.vx)
+        elif self.x >= x1 - self.size:
+            self.x = float(x1 - self.size)
+            self.vx = -abs(self.vx)
+        if self.y <= y0:
+            self.y = float(y0)
+            self.vy = abs(self.vy)
+        elif self.y >= y1 - self.size:
+            self.y = float(y1 - self.size)
+            self.vy = -abs(self.vy)
+        self._place()
+        if self.life <= 0:
+            self.stop()
+            return False
+        return True
+
+    def dart_away(self, from_x: float, from_y: float) -> None:
+        """被猫拍到，红点一抖窜到别处去。"""
+        vx0, vy0, vw, vh = virtual_screen()
+        nx, ny = self.x, self.y
+        for _ in range(8):
+            nx = random.uniform(float(vx0), float(max(vx0 + 1, vx0 + vw - self.size)))
+            ny = random.uniform(float(vy0), float(max(vy0 + 1, vy0 + vh - self.size)))
+            if math.hypot(nx - from_x, ny - from_y) > 220:
+                break
+        self.x, self.y = nx, ny
+        spd = float(self.cfg.get("LASER_SPEED", 620.0)) * 1.15
+        ang = random.uniform(0.0, math.tau)
+        self.vx, self.vy = math.cos(ang) * spd, math.sin(ang) * spd
+        self.life = max(self.life, float(self.cfg.get("LASER_LIFETIME_SEC", 20.0)) * 0.5)
+        self._place()
+        self.win.lift()
+
+    def stop(self) -> None:
+        self.active = False
+        try:
+            self.win.withdraw()
+        except Exception:
+            pass
+
+    def destroy(self) -> None:
+        try:
+            self.win.destroy()
+        except Exception:
+            pass
+
+
 # ---------------------------------------------------------------- 老鼠光标
 
 class BITMAPINFOHEADER(ctypes.Structure):
@@ -1280,6 +1457,7 @@ class GnekoPet:
         self.spin_angle = 0.0
         self.spin_timer = 0.0
         self.spin_cooldown = 0.0
+        self._laser_prev = False
         # 小动作
         self.action_t = 0.0
         self.action_dur = 1.0
@@ -1311,6 +1489,7 @@ class GnekoPet:
 
         # 气泡与菜单
         self.bubble = Bubble(root, cfg)
+        self.laser = LaserDot(root, cfg)
         self._build_menu()
         self._bind_events()
 
@@ -1483,6 +1662,7 @@ class GnekoPet:
         self.menu.add_command(label="翻个跟头", command=self.trigger_flip)
         self.menu.add_command(label="跳一下", command=self.trigger_jump)
         self.menu.add_command(label="伸懒腰", command=self.trigger_stretch)
+        self.menu.add_command(label="激光笔 (Ctrl+Alt+L)", command=self.toggle_laser)
         self.menu.add_separator()
         # 皮肤：预制素材包 + 原版
         skin_menu = tk.Menu(self.menu, tearoff=0)
@@ -1675,6 +1855,11 @@ class GnekoPet:
         if combo and not self._hotkey_prev:
             self.set_click_through(not self.click_through)
         self._hotkey_prev = combo
+        # Ctrl + Alt + L 甩出 / 收起激光笔
+        lcombo = is_key_down(0x11) and is_key_down(0x12) and is_key_down(0x4C)
+        if lcombo and not self._laser_prev:
+            self.toggle_laser()
+        self._laser_prev = lcombo
         if IS_LINUX:
             # 无边框窗口基本拿不到焦点，Esc 只能靠全局读键，顺带按住 Ctrl+Q 也能退
             esc = is_key_down(0x1B)
@@ -1951,13 +2136,20 @@ class GnekoPet:
         if self.spin_cooldown > 0:
             self.spin_cooldown = max(0.0, self.spin_cooldown - self.dt)
 
+        laser_live = self.laser.update(self.dt, self.bounds)
         mx, my = get_cursor_pos()
+        if laser_live:
+            # 激光笔模式下猫眼里的猎物是红点，不是鼠标
+            mx, my = self.laser.centre()
         if self.last_mx is not None:
             moved = math.hypot(mx - self.last_mx, my - self.last_my)
             # 鼠标瞬时速度（px/秒），追捕强度会参考它
             self.mouse_vel = moved * 1000.0 / max(1.0, self.dt)
             # 鼠标停住多久了：停久了猫就慢慢失去兴趣
             self.mouse_still = 0.0 if moved > 2 else self.mouse_still + self.dt
+        if laser_live:
+            self.mouse_vel = self.laser.speed
+            self.mouse_still = 0.0
         self._dbg_dist = math.hypot(mx - self.x, my - self.y)
         self._poll_clicks()
         self._poll_hotkey()
@@ -1980,9 +2172,12 @@ class GnekoPet:
                     and self.mouse_still < self.cfg["INTEREST_FLOOR_HOLD_MS"]):
                 self.chase_interest = max(self.chase_interest,
                                           float(self.cfg["INTEREST_FLOOR"]))
-            self._update_avoid(mx, my)
-            self._update_sit(mx, my)
-            self._check_mouse_nearby(mx, my)
+            if laser_live:
+                self._update_laser_chase(mx, my)
+            else:
+                self._update_avoid(mx, my)
+                self._update_sit(mx, my)
+                self._check_mouse_nearby(mx, my)
             self._update_state_timers()
             if self.state == STATE_WALK:
                 self._update_physics(mx, my)
@@ -2125,6 +2320,45 @@ class GnekoPet:
         if self.action_t >= self.action_dur:
             self._end_action()
 
+    # ---------------- 激光笔 ----------------
+    def toggle_laser(self) -> None:
+        if not self.cfg.get("LASER_ENABLE", True):
+            return
+        if self.laser.active:
+            self.stop_laser()
+            return
+        mx, my = get_cursor_pos()
+        self.laser.start(float(mx), float(my))
+        self.state = STATE_WALK
+        self.is_chase_mode = True
+        self.chase_sub_mode = CHASE_SUB_NORMAL
+        self.chase_interest = float(self.cfg["INTEREST_MAX"])
+        self.say("激光笔！")
+
+    def stop_laser(self) -> None:
+        if not self.laser.active:
+            return
+        self.laser.stop()
+        self.is_chase_mode = False
+        if self.state == STATE_WALK:
+            self.state = STATE_IDLE
+            self.idle_sub_state = IDLE_SUB_LOOK
+            self.idle_timer = self._rand_idle()
+        self.say("不玩了")
+
+    def _update_laser_chase(self, mx: int, my: int) -> None:
+        """红点就是猎物：无视体力和兴趣衰减，一路死追。"""
+        self.chase_interest = float(self.cfg["INTEREST_MAX"])
+        # 捕获冷却原本只在 _check_mouse_nearby 里递减，这里得自己扣，否则只会抓到一次
+        if self.catch_cooldown > 0:
+            self.catch_cooldown = max(0.0, self.catch_cooldown - self.dt)
+        if self.state in (STATE_IDLE, STATE_PET, STATE_SCRATCH):
+            self.state = STATE_WALK
+        if self.state == STATE_WALK:
+            self.is_chase_mode = True
+            # 激光笔面前不许矜持：SHY 会后退、FOLLOW 会尾随，那样永远抓不到
+            self.chase_sub_mode = CHASE_SUB_NORMAL
+
     def _update_spin(self) -> None:
         self.spin_timer -= self.dt
         self.spin_angle += self.cfg["SPIN_ACTION_ANGULAR_SPEED"] * (self.dt / 1000.0)
@@ -2264,6 +2498,28 @@ class GnekoPet:
         return CHASE_SUB_SHY
 
     def _on_catch(self) -> None:
+        if self.laser.active:
+            # 激光笔：拍到红点它就跑，猫接着追；拍够次数就收工歇着
+            self.catch_count += 1
+            self.laser.catches += 1
+            self.chase_mode_timer = 0.0
+            self.say("抓到啦")
+            if self.laser.catches >= max(1, int(self.cfg.get("LASER_MAX_CATCH", 6))):
+                self.stop_laser()
+                self.catch_cooldown = float(self.cfg["CHASE_CATCH_COOLDOWN"])
+                if self.bank.play:
+                    self.state = STATE_PLAY
+                    self.play_timer = 620.0
+                else:
+                    self.state = STATE_IDLE
+                    self.idle_sub_state = IDLE_SUB_STATIC
+                    self.idle_timer = 600
+                return
+            self.catch_cooldown = float(self.cfg["CHASE_CATCH_COOLDOWN"]) * 0.4
+            self.laser.dart_away(self.x + self.pet_w / 2.0, self.y + self.pet_h / 2.0)
+            self.state = STATE_WALK
+            self.is_chase_mode = True
+            return
         """追到光标跟前，撒欢一下。"""
         self.catch_cooldown = float(self.cfg["CHASE_CATCH_COOLDOWN"])
         self.catch_count += 1
@@ -2425,14 +2681,23 @@ class GnekoPet:
                     self.target_x, self.target_y = float(mx), float(my)
                 speed_mult *= 0.7
             else:
-                self.target_x += (mx - self.target_x) * self.cfg["CHASE_SMOOTH_FACTOR"]
-                self.target_y += (my - self.target_y) * self.cfg["CHASE_SMOOTH_FACTOR"]
+                # 激光笔跑得快，目标点不能再平滑滞后，直接咬住红点
+                smooth = 1.0 if self.laser.active else self.cfg["CHASE_SMOOTH_FACTOR"]
+                self.target_x += (mx - self.target_x) * smooth
+                self.target_y += (my - self.target_y) * smooth
 
             dist = math.hypot(self.target_x - self.x, self.target_y - self.y)
             slow = max(0.05, dist / self.cfg["CHASE_SLOW_DOWN_DIST"]) if dist < self.cfg["CHASE_SLOW_DOWN_DIST"] else 1.0
+            if self.laser.active:
+                # 追激光笔不减速还要加速，否则永远扑不到
+                speed_mult *= float(self.cfg.get("LASER_CHASE_SPEED_MULT", 2.2))
+                slow = 1.0
             # 扑到脚边：贴到光标跟前就“抓住”，短暂撒欢后再追
+            # 红点比猫快太多就永远扑不到，这里单独放宽判定半径
+            catch_dist = max(float(self.cfg["CHASE_CATCH_DIST"]),
+                             26.0 if self.laser.active else 0.0)
             if (self.chase_sub_mode != CHASE_SUB_SHY and self.catch_cooldown <= 0
-                    and dist_m <= self.cfg["CHASE_CATCH_DIST"]):
+                    and dist_m <= catch_dist):
                 self._on_catch()
                 return
         else:
@@ -2611,6 +2876,7 @@ class GnekoPet:
         if self.net:
             self.net.close()
         self.bubble.destroy()
+        self.laser.destroy()
         try:
             self.root.destroy()
         except Exception:
