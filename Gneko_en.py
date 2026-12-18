@@ -253,10 +253,11 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "STRETCH_CHANCE": 0.03,
     "DIZZY_DURATION_MS": 1200,
     "DIZZY_AFTER_FLING_CHANCE": 0.65,
-    # 激光笔
+    # Laser pointer (the dot follows the mouse; your mouse is the pen)
     "LASER_ENABLE": True,
     "LASER_DOT_SIZE": 18,
-    "LASER_SPEED": 150.0,
+    "LASER_FOLLOW_SPEED": 1600.0,
+    "LASER_OFFSET": 12,
     "LASER_LIFETIME_SEC": 20.0,
     "LASER_MAX_CATCH": 6,
     "LASER_CHASE_SPEED_MULT": 3.0,
@@ -1044,15 +1045,17 @@ class Bubble:
             pass
 
 
-# ---------------------------------------------------------------- 激光笔
+# ---------------------------------------------------------------- laser pointer
 
 class LaserDot:
-    """A laser pointer dot: a small red dot that runs around and bounces off the screen edges."""
+    """A laser pointer dot: the red dot follows the mouse, wobbles when the cat bats it
+    and bounces off the screen edges."""
 
     def __init__(self, root: tk.Tk, cfg: Dict[str, Any]):
         self.cfg = cfg
         self.key = str(cfg.get("KEY_COLOR", "#ff00ff"))
         self.size = int(cfg.get("LASER_DOT_SIZE", 18))
+        self.off = int(cfg.get("LASER_OFFSET", 12))
         self.win = tk.Toplevel(root)
         self.win.overrideredirect(True)
         self.win.attributes("-topmost", True)
@@ -1131,11 +1134,13 @@ class LaserDot:
     def start(self, px: float, py: float) -> None:
         vx0, vy0, vw, vh = virtual_screen()
         self.size = int(self.cfg.get("LASER_DOT_SIZE", 18))
-        self.x = max(float(vx0), min(px - self.size / 2.0, float(vx0 + vw - self.size)))
-        self.y = max(float(vy0), min(py - self.size / 2.0, float(vy0 + vh - self.size)))
-        spd = float(self.cfg.get("LASER_SPEED", 150.0))
-        ang = random.uniform(0.0, math.tau)
-        self.vx, self.vy = math.cos(ang) * spd, math.sin(ang) * spd
+        self.off = int(self.cfg.get("LASER_OFFSET", 12))
+        self.x = max(float(vx0), min(px + self.off - self.size / 2.0,
+                                    float(vx0 + vw - self.size)))
+        self.y = max(float(vy0), min(py + self.off - self.size / 2.0,
+                                    float(vy0 + vh - self.size)))
+        self.vx = 0.0
+        self.vy = 0.0
         self.life = float(self.cfg.get("LASER_LIFETIME_SEC", 20.0))
         self.catches = 0
         self.active = True
@@ -1156,48 +1161,64 @@ class LaserDot:
             except Exception:
                 pass
 
-    def update(self, dt_ms: float, bounds: Tuple[int, int, int, int]) -> bool:
+    def _target(self, cx: float, cy: float) -> Tuple[float, float]:
+        """Where the dot wants to be: slightly below-right of the cursor so the arrow
+        does not cover it."""
+        return (cx + self.off - self.size / 2.0, cy + self.off - self.size / 2.0)
+
+    def update(self, dt_ms: float, bounds: Tuple[int, int, int, int],
+               cursor: Optional[Tuple[float, float]] = None) -> bool:
+        """Follow the mouse: a spring pulls the dot over, with a bit of inertia, so it
+        feels like a real pen in your hand."""
         if not self.active:
             return False
-        dt_s = max(0.0, float(dt_ms)) / 1000.0
+        if cursor is None:
+            cursor = get_cursor_pos()
+        dt_s = min(0.05, max(0.0, float(dt_ms)) / 1000.0)
         self.life -= dt_s
         x0, y0, x1, y1 = bounds
+        tx, ty = self._target(float(cursor[0]), float(cursor[1]))
+        # under-damped spring: tracks tightly, yet overshoots a little like a real light dot
+        stiff = 130.0
+        damp = 15.0
+        self.vx += ((tx - self.x) * stiff - self.vx * damp) * dt_s
+        self.vy += ((ty - self.y) * stiff - self.vy * damp) * dt_s
+        cap = float(self.cfg.get("LASER_FOLLOW_SPEED", 1600.0))
+        sp = math.hypot(self.vx, self.vy)
+        if sp > cap:
+            self.vx *= cap / sp
+            self.vy *= cap / sp
         self.x += self.vx * dt_s
         self.y += self.vy * dt_s
         # bounce off the screen / work-area edge
         if self.x <= x0:
             self.x = float(x0)
-            self.vx = abs(self.vx)
+            self.vx = abs(self.vx) * 0.55
         elif self.x >= x1 - self.size:
             self.x = float(x1 - self.size)
-            self.vx = -abs(self.vx)
+            self.vx = -abs(self.vx) * 0.55
         if self.y <= y0:
             self.y = float(y0)
-            self.vy = abs(self.vy)
+            self.vy = abs(self.vy) * 0.55
         elif self.y >= y1 - self.size:
             self.y = float(y1 - self.size)
-            self.vy = -abs(self.vy)
+            self.vy = -abs(self.vy) * 0.55
         self._place()
         if self.life <= 0:
             self.stop()
             return False
         return True
 
-    def dart_away(self, from_x: float, from_y: float) -> None:
-        """The cat batted it: the dot jumps somewhere else."""
-        vx0, vy0, vw, vh = virtual_screen()
-        nx, ny = self.x, self.y
-        for _ in range(8):
-            nx = random.uniform(float(vx0), float(max(vx0 + 1, vx0 + vw - self.size)))
-            ny = random.uniform(float(vy0), float(max(vy0 + 1, vy0 + vh - self.size)))
-            if math.hypot(nx - from_x, ny - from_y) > 220:
-                break
-        self.x, self.y = nx, ny
-        spd = float(self.cfg.get("LASER_SPEED", 150.0)) * 1.15
-        ang = random.uniform(0.0, math.tau)
-        self.vx, self.vy = math.cos(ang) * spd, math.sin(ang) * spd
-        self.life = max(self.life, float(self.cfg.get("LASER_LIFETIME_SEC", 20.0)) * 0.5)
-        self._place()
+    def knock(self, from_x: float, from_y: float) -> None:
+        """The cat batted it: the dot gets knocked away, then the mouse pulls it back."""
+        dx, dy = self.centre()[0] - from_x, self.centre()[1] - from_y
+        ln = math.hypot(dx, dy)
+        if ln < 0.001:
+            dx, dy = random.choice([(1, 0), (-1, 0), (0, 1), (0, -1)])
+            ln = 1.0
+        kick = 900.0
+        self.vx += dx / ln * kick
+        self.vy += dy / ln * kick
         self.win.lift()
 
     def stop(self) -> None:
@@ -1860,7 +1881,7 @@ class GnekoPet:
         if combo and not self._hotkey_prev:
             self.set_click_through(not self.click_through)
         self._hotkey_prev = combo
-        # Ctrl + Alt + L 甩出 / 收起激光笔
+        # Ctrl + Alt + L: show / hide the laser pointer
         lcombo = is_key_down(0x11) and is_key_down(0x12) and is_key_down(0x4C)
         if lcombo and not self._laser_prev:
             self.toggle_laser()
@@ -2141,10 +2162,10 @@ class GnekoPet:
         if self.spin_cooldown > 0:
             self.spin_cooldown = max(0.0, self.spin_cooldown - self.dt)
 
-        laser_live = self.laser.update(self.dt, self.bounds)
         mx, my = get_cursor_pos()
+        laser_live = self.laser.update(self.dt, self.bounds, (mx, my))
         if laser_live:
-            # 激光笔模式下猫眼里的猎物是红点，不是鼠标
+            # in laser mode the prey in the cat's eyes is the red dot, not the cursor
             mx, my = self.laser.centre()
         if self.last_mx is not None:
             moved = math.hypot(mx - self.last_mx, my - self.last_my)
@@ -2504,7 +2525,8 @@ class GnekoPet:
 
     def _on_catch(self) -> None:
         if self.laser.active:
-            # 激光笔：拍到红点它就跑，猫接着追；拍够次数就收工歇着
+            # laser: the dot gets knocked away and dragged back by the mouse, the cat keeps
+            # chasing; after enough catches the round is over and the cat rests
             self.catch_count += 1
             self.laser.catches += 1
             self.chase_mode_timer = 0.0
@@ -2520,8 +2542,8 @@ class GnekoPet:
                     self.idle_sub_state = IDLE_SUB_STATIC
                     self.idle_timer = 600
                 return
-            self.catch_cooldown = float(self.cfg["CHASE_CATCH_COOLDOWN"]) * 0.4
-            self.laser.dart_away(self.x + self.pet_w / 2.0, self.y + self.pet_h / 2.0)
+            self.catch_cooldown = float(self.cfg["CHASE_CATCH_COOLDOWN"])
+            self.laser.knock(self.x + self.pet_w / 2.0, self.y + self.pet_h / 2.0)
             self.state = STATE_WALK
             self.is_chase_mode = True
             return
