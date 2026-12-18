@@ -1128,7 +1128,7 @@ class LaserDot:
         self.size = int(self.cfg.get("LASER_DOT_SIZE", 18))
         self.x = max(float(vx0), min(px - self.size / 2.0, float(vx0 + vw - self.size)))
         self.y = max(float(vy0), min(py - self.size / 2.0, float(vy0 + vh - self.size)))
-        spd = float(self.cfg.get("LASER_SPEED", 620.0))
+        spd = float(self.cfg.get("LASER_SPEED", 150.0))
         ang = random.uniform(0.0, math.tau)
         self.vx, self.vy = math.cos(ang) * spd, math.sin(ang) * spd
         self.life = float(self.cfg.get("LASER_LIFETIME_SEC", 20.0))
@@ -1188,7 +1188,7 @@ class LaserDot:
             if math.hypot(nx - from_x, ny - from_y) > 220:
                 break
         self.x, self.y = nx, ny
-        spd = float(self.cfg.get("LASER_SPEED", 620.0)) * 1.15
+        spd = float(self.cfg.get("LASER_SPEED", 150.0)) * 1.15
         ang = random.uniform(0.0, math.tau)
         self.vx, self.vy = math.cos(ang) * spd, math.sin(ang) * spd
         self.life = max(self.life, float(self.cfg.get("LASER_LIFETIME_SEC", 20.0)) * 0.5)
@@ -2690,7 +2690,7 @@ class GnekoPet:
             slow = max(0.05, dist / self.cfg["CHASE_SLOW_DOWN_DIST"]) if dist < self.cfg["CHASE_SLOW_DOWN_DIST"] else 1.0
             if self.laser.active:
                 # 追激光笔不减速还要加速，否则永远扑不到
-                speed_mult *= float(self.cfg.get("LASER_CHASE_SPEED_MULT", 2.2))
+                speed_mult *= float(self.cfg.get("LASER_CHASE_SPEED_MULT", 3.0))
                 slow = 1.0
             # 扑到脚边：贴到光标跟前就“抓住”，短暂撒欢后再追
             # 红点比猫快太多就永远扑不到，这里单独放宽判定半径
