@@ -280,6 +280,10 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "can't catch me", "hungry...", "zZ", "work hard again today"
     ],
     "PET_ON_HOVER": True,
+    # Petting: hold the mouse still on the cat to start a purr, hold longer for a meow
+    "PET_PURR_MS": 600,
+    "PET_POKE_MS": 220,
+    "PET_HAPPY_MS": 3800,
     "REMEMBER_POSITION": True,
     "LAST_X": -1,
     "LAST_Y": -1,
@@ -826,6 +830,10 @@ class SpriteBank:
             canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
             canvas.paste(shrunk, (0, (h - nh) // 2), shrunk)
             return canvas
+        if mode == "purr":
+            # being petted: a small side-to-side rub, rotation only so the pixels stay crisp
+            return base.rotate(math.sin(t * math.tau) * 5.0, resample=Image.NEAREST,
+                               expand=False)
         if mode == "dizzy":
             return base.rotate(math.sin(t * math.tau) * 18.0, resample=Image.NEAREST, expand=False)
         if mode == "stretch":
@@ -1510,6 +1518,12 @@ class GnekoPet:
         self._esc_prev = False
         self.click_through = bool(cfg.get("CLICK_THROUGH", False))
 
+        # petting: hold the mouse still on the cat and it starts purring
+        self.purring = False
+        self.pet_hold = 0.0
+        self.pet_happy = False
+        self.pet_count = 0
+
         # multi-cat
         self.net = MultiCatNet(int(cfg["MULTICAT_PORT"])) if cfg["ENABLE_MULTICAT_NET"] else None
 
@@ -1923,10 +1937,18 @@ class GnekoPet:
             return
         if self.state in (STATE_WALK, STATE_IDLE):
             self.state = STATE_PET
-            self.say("stop poking me")
+            # stay quiet for now: holding still starts the purr, a quick poke complains
+            self.pet_hold = 0.0
+            self.purring = False
+            self.pet_happy = False
 
     def on_pointer_leave(self, _event=None) -> None:
         if self.state == STATE_PET and not self.is_dragging:
+            if not self.purring and self.pet_hold < float(self.cfg.get("PET_POKE_MS", 220)):
+                self.say("stop poking me")
+            self.purring = False
+            self.pet_hold = 0.0
+            self.pet_happy = False
             self.state = STATE_IDLE
             self.idle_sub_state = IDLE_SUB_LOOK
             self.idle_timer = random.randint(600, 1400)
@@ -2201,6 +2223,7 @@ class GnekoPet:
             if laser_live:
                 self._update_laser_chase(mx, my)
             else:
+                self._update_pet()
                 self._update_avoid(mx, my)
                 self._update_sit(mx, my)
                 self._check_mouse_nearby(mx, my)
@@ -2371,6 +2394,24 @@ class GnekoPet:
             self.idle_sub_state = IDLE_SUB_LOOK
             self.idle_timer = self._rand_idle()
         self.say("Aww, done")
+
+    def _update_pet(self) -> None:
+        """Mouse held still on the cat: first a purr, then a meow if you keep at it."""
+        if self.state != STATE_PET or self.is_dragging:
+            return
+        self.pet_hold += self.dt
+        if not self.purring:
+            if self.pet_hold >= float(self.cfg.get("PET_PURR_MS", 600)):
+                self.purring = True
+                self.pet_count += 1
+                self.chase_interest = min(float(self.cfg["INTEREST_MAX"]),
+                                          self.chase_interest
+                                          + float(self.cfg["INTEREST_PER_CLICK"]))
+                self.say("purrr~")
+        elif not self.pet_happy:
+            if self.pet_hold >= float(self.cfg.get("PET_HAPPY_MS", 3800)):
+                self.pet_happy = True
+                self.say("meow~")
 
     def _update_laser_chase(self, mx: int, my: int) -> None:
         """The dot is the prey: ignore energy and interest decay, just chase it."""
@@ -2829,6 +2870,10 @@ class GnekoPet:
                 idx = min(len(frames) - 1,
                           max(0, int(self._action_progress() * len(frames))))
                 return frames[idx]
+        if self.state == STATE_PET and self.purring:
+            frames = self.bank.variant("awake", "purr", 14)
+            if frames:
+                return frames[int(self.pet_hold / 90.0) % len(frames)]
         if self.state == STATE_PET:
             return self.bank.special.get("pet") or self._walk_frame()
         if self.state == STATE_SPIN_ACTION:
