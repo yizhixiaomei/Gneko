@@ -175,6 +175,8 @@ Two details in the packaging logic must survive any refactor:
 | Right-click | Menu: scale / speed / skins / follow / bubbles / click-through / sleep / come to cursor / reload sprites / quit |
 | Click anywhere | Raises its "interest", so it comes over sooner |
 | `Ctrl+Alt+G` | Toggle click-through |
+| `Ctrl+Alt+L` | Take out / put away the laser pointer |
+| `Ctrl+Alt+F` | Feed it a fish |
 | `Esc` | Quit |
 
 > While click-through is on you can't click the cat itself — press `Ctrl+Alt+G` first, then right-click.
@@ -205,6 +207,10 @@ The cat has stamina: chasing drains it, idling and sleeping restore it, and belo
 
 While chasing, the system arrow cursor is swapped for oneko's original mouse icon (`Gneko_png/mouse.png`, 17×12, hotspot 8,7). It works by temporarily replacing `IDC_ARROW` via `CopyIcon` + `SetSystemCursor`, so it applies to the whole desktop without affecting I-beam cursors. The cursor is restored when the cat stops chasing, when you pick it up, or when the app exits. If it ever gets killed before restoring, run `py -3 Gneko.py --restore-cursor`.
 
+**Feeding and hunger**: right-click the cat and pick `Feed it a fish`, or press `Ctrl+Alt+F` — a small fish drops just below the cursor (its own 32×20 always-on-top window, drawn in code with PIL rather than added as a new art asset). The cat heads straight for it, skipping the random mid-walk pauses, at `FEED_CHASE_SPEED_MULT` (1.9×) its normal pace. Within `FEED_EAT_DIST` (16 px) it gulps it down, says "yum!", hops once, and regains `FEED_HUNGER_GAIN` (30; 20% more if it was below `HUNGER_LOW`). An ignored fish disappears after 30 seconds.
+
+Hunger is a live stat: it drops `HUNGER_DECAY_PER_MIN` (4 points) per minute. Below `HUNGER_LOW` (30) the cat keeps muttering "hungry...", and below `HUNGER_WEAK` (5) it walks at 60% speed on weak legs. Feed it above `FEED_FULL_LINE` (95) and it refuses with "too full". Hunger and its timestamp are saved in `Gneko_config.json` (`HUNGER` / `HUNGER_TS`), so time spent with the app closed still counts: on restart the elapsed minutes are deducted — leave it for a day and it will greet you already hungry. `FEED_ENABLE` turns the whole thing off.
+
 ## Configuration
 
 Missing keys in `Gneko_config.json` are filled with defaults; unknown keys are reported and ignored at startup. Common ones:
@@ -223,6 +229,10 @@ Missing keys in `Gneko_config.json` are filled with defaults; unknown keys are r
 | `INTEREST_FLOOR` | `45` | Interest floor while the cursor is nearby |
 | `FLING_MIN_SPEED` | `900` | Minimum release speed for a fling (px/s) |
 | `MOUSE_CURSOR_ENABLE` | `true` | Swap in the mouse cursor while chasing |
+| `FEED_ENABLE` | `true` | Master switch for feeding and hunger |
+| `HUNGER_DECAY_PER_MIN` | `4.0` | Hunger points lost per minute |
+| `FEED_HUNGER_GAIN` | `30.0` | Hunger restored by one fish |
+| `HUNGER_LOW` | `30.0` | Below this it starts complaining |
 | `CLICK_THROUGH` | `false` | Click-through mode |
 | `ENABLE_MULTICAT_NET` | `true` | Multi-cat networking (UDP 58231) |
 

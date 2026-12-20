@@ -175,6 +175,8 @@ pwsh -File tools\build_exe.ps1 -Entry Gneko_en.py -Name Gneko-en   # 英文版
 | 右键 | 菜单：大小 / 速度 / 皮肤 / 跟随 / 气泡 / 穿透 / 睡觉 / 回鼠标处 / 重载素材 / 退出 |
 | 点任意地方 | 提升"兴趣值"，它会更快凑过来 |
 | `Ctrl+Alt+G` | 切换穿透点击 |
+| `Ctrl+Alt+L` | 拿起 / 收起激光笔 |
+| `Ctrl+Alt+F` | 喂它一条小鱼干 |
 | `Esc` | 退出 |
 
 > 穿透点击开着的时候点不到猫本身，先用 `Ctrl+Alt+G` 关掉再右键。
@@ -207,6 +209,10 @@ pwsh -File tools\build_exe.ps1 -Entry Gneko_en.py -Name Gneko-en   # 英文版
 用 `CopyIcon` + `SetSystemCursor` 临时替换 `IDC_ARROW`，整个桌面生效但不影响 I 型光标；
 猫停下、被拎起或程序退出都会还原。万一被强杀没还原，执行 `py -3 Gneko.py --restore-cursor`。
 
+**喂食与饥饿度**：右键菜单 `喂它一条小鱼干` 或 `Ctrl+Alt+F`，会在鼠标下方丢一条小鱼干（32×20 的独立置顶窗口，画的不是新素材，是代码里 PIL 现画的）。猫看见就直奔过去，路上不会随便停下发呆，速度乘 `FEED_CHASE_SPEED_MULT`（1.9 倍）小跑；走到 `FEED_EAT_DIST`（16px）以内一口吃掉，说「好吃！」，蹦一下，饥饿度涨 `FEED_HUNGER_GAIN`（30，饿到 `HUNGER_LOW` 以下时多给 20%）。小鱼干 30 秒没人理就自己没了。
+
+饥饿度是会掉的状态：每分钟掉 `HUNGER_DECAY_PER_MIN`（4 点），低于 `HUNGER_LOW`（30）会不时念叨「饿…」，低于 `HUNGER_WEAK`（5）走路速度只剩 60%（腿软）。吃到 `FEED_FULL_LINE`（95）以上再喂，它会说「吃不下了」不接。饥饿度和时间戳都存在 `Gneko_config.json` 里（`HUNGER` / `HUNGER_TS`），关掉程序期间也照常算，重开时按离开的分钟数补扣——放一整天不管，回来它已经在喊饿了。`FEED_ENABLE` 关掉就完全没有这套。
+
 ## 配置
 
 `Gneko_config.json` 缺项自动补默认值，未知项启动时提示并忽略。常用项：
@@ -225,6 +231,10 @@ pwsh -File tools\build_exe.ps1 -Entry Gneko_en.py -Name Gneko-en   # 英文版
 | `INTEREST_FLOOR` | `45` | 鼠标在附近时的兴趣值下限 |
 | `FLING_MIN_SPEED` | `900` | 甩飞起步手速（px/s） |
 | `MOUSE_CURSOR_ENABLE` | `true` | 追捕时换老鼠光标 |
+| `FEED_ENABLE` | `true` | 喂食与饥饿度总开关 |
+| `HUNGER_DECAY_PER_MIN` | `4.0` | 每分钟掉多少饥饿度 |
+| `FEED_HUNGER_GAIN` | `30.0` | 吃一条鱼回多少 |
+| `HUNGER_LOW` | `30.0` | 低于此值开始喊饿 |
 | `CLICK_THROUGH` | `false` | 穿透点击 |
 | `ENABLE_MULTICAT_NET` | `true` | 多猫联机（UDP 58231） |
 

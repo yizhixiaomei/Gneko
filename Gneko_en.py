@@ -284,6 +284,21 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "PET_PURR_MS": 600,
     "PET_POKE_MS": 220,
     "PET_HAPPY_MS": 3800,
+    # Feeding and hunger: hunger runs 0-100 and drains over time; low hunger means begging
+    # and weak legs, and a little fish brings it back up
+    "FEED_ENABLE": True,
+    "HUNGER_MAX": 100.0,
+    "HUNGER_START": 100.0,
+    "HUNGER_DECAY_PER_MIN": 4.0,
+    "HUNGER_LOW": 30.0,
+    "HUNGER_WEAK": 5.0,
+    "FEED_HUNGER_GAIN": 30.0,
+    "FEED_FULL_LINE": 95.0,
+    "FEED_CHASE_SPEED_MULT": 1.9,
+    "FEED_EAT_DIST": 16.0,
+    "FEED_LIFETIME_SEC": 30.0,
+    "HUNGER": 100.0,
+    "HUNGER_TS": 0,
     "REMEMBER_POSITION": True,
     "LAST_X": -1,
     "LAST_Y": -1,
@@ -1243,6 +1258,137 @@ class LaserDot:
             pass
 
 
+# ---------------------------------------------------------------- Fish snack
+
+class Snack:
+    """A little dried fish dropped on the desktop; the cat walks over and eats it."""
+
+    W, H = 32, 20
+
+    def __init__(self, root: tk.Tk, cfg: Dict[str, Any]):
+        self.cfg = cfg
+        self.key = str(cfg.get("KEY_COLOR", "#ff00ff"))
+        self.win = tk.Toplevel(root)
+        self.win.overrideredirect(True)
+        self.win.attributes("-topmost", True)
+        try:
+            self.win.attributes("-toolwindow", True)
+        except Exception:
+            pass
+        if not IS_LINUX:
+            try:
+                self.win.attributes("-transparentcolor", self.key)
+            except Exception:
+                pass
+        self.win.configure(bg=self.key)
+        self.canvas = tk.Canvas(self.win, width=self.W, height=self.H,
+                                bg=self.key, highlightthickness=0, bd=0)
+        self.canvas.pack()
+        self._draw()
+        self.win.withdraw()
+
+        self.active = False
+        self.x = 0.0
+        self.y = 0.0
+        self.life = 0.0
+
+    # ---------------- Looks ----------------
+    def _draw(self) -> None:
+        w, h = self.W, self.H
+        # tail
+        self.canvas.create_polygon(0, h * 0.5, 8, h * 0.16, 8, h * 0.84,
+                                   fill="#e8942e", outline="#a8620f")
+        # body
+        self.canvas.create_oval(6, 2, w - 2, h - 3, fill="#ffb84d", outline="#b26a12")
+        # lateral line
+        self.canvas.create_line(w * 0.42, h * 0.28, w * 0.42, h * 0.72, fill="#e8942e")
+        # eye
+        self.canvas.create_oval(w - 13, h * 0.42, w - 9, h * 0.42 + 4,
+                                fill="#3a2410", outline="")
+
+    def _mask(self) -> Optional[bytes]:
+        """Linux outline mask: the very same fish as above (flat colours, no AA)."""
+        try:
+            img = Image.new("L", (self.W, self.H), 0)
+            d = ImageDraw.Draw(img)
+            w, h = self.W, self.H
+            d.polygon([(0, h * 0.5), (8, h * 0.16), (8, h * 0.84)], fill=255)
+            d.ellipse([6, 2, w - 2, h - 3], fill=255)
+            return img.convert("1").tobytes()
+        except Exception:
+            return None
+
+    def _apply_shape(self) -> None:
+        if not IS_LINUX:
+            return
+        s = x11()
+        m = self._mask()
+        if s is None or m is None:
+            return
+        try:
+            s.shape(int(self.win.winfo_id()), m, self.W, self.H, True)
+        except Exception:
+            pass
+
+    # ---------------- Motion ----------------
+    def centre(self) -> Tuple[int, int]:
+        return (int(self.x + self.W / 2.0), int(self.y + self.H / 2.0))
+
+    def _place(self) -> None:
+        try:
+            self.win.geometry(f"+{int(round(self.x))}+{int(round(self.y))}")
+        except Exception:
+            pass
+
+    def start(self, px: float, py: float) -> None:
+        vx0, vy0, vw, vh = virtual_screen()
+        self.x = max(float(vx0), min(px - self.W / 2.0, float(vx0 + vw - self.W)))
+        self.y = max(float(vy0), min(py + 16.0 - self.H / 2.0, float(vy0 + vh - self.H)))
+        self.life = float(self.cfg.get("FEED_LIFETIME_SEC", 30.0))
+        self.active = True
+        self.win.deiconify()
+        self.win.lift()
+        self.win.update_idletasks()
+        self._place()
+        self._apply_shape()
+        if IS_WIN:
+            try:
+                u = ctypes.windll.user32
+                hwnd = int(u.GetParent(self.win.winfo_id())) or int(self.win.winfo_id())
+                GWL_EXSTYLE = -20
+                ex = u.GetWindowLongW(hwnd, GWL_EXSTYLE)
+                u.SetWindowLongW(hwnd, GWL_EXSTYLE, ex | 0x00000020 | 0x00000008)
+                u.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0010 | 0x0002)
+            except Exception:
+                pass
+
+    def update(self, dt_ms: float, bounds: Tuple[int, int, int, int]) -> bool:
+        if not self.active:
+            return False
+        self.life -= max(0.0, float(dt_ms)) / 1000.0
+        x0, y0, x1, y1 = bounds
+        self.x = max(float(x0), min(self.x, float(x1 - self.W)))
+        self.y = max(float(y0), min(self.y, float(y1 - self.H)))
+        self._place()
+        if self.life <= 0:
+            self.stop()
+            return False
+        return True
+
+    def stop(self) -> None:
+        self.active = False
+        try:
+            self.win.withdraw()
+        except Exception:
+            pass
+
+    def destroy(self) -> None:
+        try:
+            self.win.destroy()
+        except Exception:
+            pass
+
+
 # ---------------------------------------------------------------- Mouse cursor
 
 class BITMAPINFOHEADER(ctypes.Structure):
@@ -1469,6 +1615,18 @@ class GnekoPet:
         self.sleep_timer = 0.0
         self.play_timer = 0.0
         self.energy = float(cfg["ENERGY_MAX"])
+
+        # hunger: 0-100 and draining; time spent with the app closed also counts
+        self.hunger = float(cfg.get("HUNGER", cfg.get("HUNGER_MAX", 100.0)))
+        self._hunger_base_ts = float(cfg.get("HUNGER_TS") or 0.0)
+        self.hunger = max(0.0, min(float(cfg["HUNGER_MAX"]), self.hunger))
+        if self._hunger_base_ts > 0:
+            idle_min = max(0.0, (time.time() - self._hunger_base_ts) / 60.0)
+            self.hunger = max(0.0, self.hunger
+                              - float(cfg["HUNGER_DECAY_PER_MIN"]) * idle_min)
+        self.seeking_food = False
+        self.feed_count = 0
+        self._hunger_say = 0.0
         self.chase_interest = float(cfg["INTEREST_FLOOR"])
         self.is_chase_mode = False
         self.chase_sub_mode = CHASE_SUB_NORMAL
@@ -1492,6 +1650,7 @@ class GnekoPet:
         self.spin_timer = 0.0
         self.spin_cooldown = 0.0
         self._laser_prev = False
+        self._feed_prev = False
         # little actions
         self.action_t = 0.0
         self.action_dur = 1.0
@@ -1530,6 +1689,7 @@ class GnekoPet:
         # bubble and menu
         self.bubble = Bubble(root, cfg)
         self.laser = LaserDot(root, cfg)
+        self.snack = Snack(root, cfg)
         self._build_menu()
         self._bind_events()
 
@@ -1703,6 +1863,7 @@ class GnekoPet:
         self.menu.add_command(label="Hop", command=self.trigger_jump)
         self.menu.add_command(label="Stretch", command=self.trigger_stretch)
         self.menu.add_command(label="Laser pointer (Ctrl+Alt+L)", command=self.toggle_laser)
+        self.menu.add_command(label="Feed it a fish (Ctrl+Alt+F)", command=self.feed)
         self.menu.add_separator()
         # skins: preset sprite packs plus the original
         skin_menu = tk.Menu(self.menu, tearoff=0)
@@ -1900,6 +2061,11 @@ class GnekoPet:
         if lcombo and not self._laser_prev:
             self.toggle_laser()
         self._laser_prev = lcombo
+        # Ctrl + Alt + F: drop a fish
+        fcombo = is_key_down(0x11) and is_key_down(0x12) and is_key_down(0x46)
+        if fcombo and not self._feed_prev:
+            self.feed()
+        self._feed_prev = fcombo
         if IS_LINUX:
             # A borderless window rarely gets focus, so Esc has to be polled globally.
             esc = is_key_down(0x1B)
@@ -1928,6 +2094,9 @@ class GnekoPet:
         self.is_chase_mode = False
 
     def save(self) -> None:
+        # hunger is stored with its timestamp, so the next launch can catch up
+        self.cfg["HUNGER"] = round(float(self.hunger), 1)
+        self.cfg["HUNGER_TS"] = time.time()
         if self.cfg.get("SAVE_SETTINGS", True):
             save_config(self.config_path, self.cfg)
 
@@ -2184,11 +2353,23 @@ class GnekoPet:
         if self.spin_cooldown > 0:
             self.spin_cooldown = max(0.0, self.spin_cooldown - self.dt)
 
+        self._update_hunger()
+
         mx, my = get_cursor_pos()
         laser_live = self.laser.update(self.dt, self.bounds, (mx, my))
         if laser_live:
             # in laser mode the prey in the cat's eyes is the red dot, not the cursor
             mx, my = self.laser.centre()
+            if self.snack.active:
+                # no time to eat while chasing the dot: put the fish away
+                self.snack.stop()
+                self.seeking_food = False
+        else:
+            food_live = self.snack.update(self.dt, self.bounds)
+            if food_live:
+                mx, my = self.snack.centre()
+            elif self.seeking_food:
+                self.seeking_food = False
         if self.last_mx is not None:
             moved = math.hypot(mx - self.last_mx, my - self.last_my)
             # instantaneous cursor speed (px/s), used to scale how eager the chase is
@@ -2222,6 +2403,8 @@ class GnekoPet:
                                           float(self.cfg["INTEREST_FLOOR"]))
             if laser_live:
                 self._update_laser_chase(mx, my)
+            elif self.snack.active:
+                self._update_food_chase(mx, my)
             else:
                 self._update_pet()
                 self._update_avoid(mx, my)
@@ -2243,6 +2426,7 @@ class GnekoPet:
                 print(f"[Gneko] state={self.state}/{self.idle_sub_state} chase={chase_tag} "
                       f"d={self._dbg_dist:.0f} mvel={self.mouse_vel:.0f} still={self.mouse_still:.0f} catch={self.catch_count} "
                       f"interest={self.chase_interest:.0f} energy={self.energy:.0f} "
+                      f"hunger={self.hunger:.0f} food={self.snack.active} "
                       f"pos=({self.x:.0f},{self.y:.0f}) scale={self.scale}x fps~{1000 / max(self.dt, 1):.0f}")
             except Exception:
                 pass
@@ -2412,6 +2596,65 @@ class GnekoPet:
             if self.pet_hold >= float(self.cfg.get("PET_HAPPY_MS", 3800)):
                 self.pet_happy = True
                 self.say("meow~")
+
+    # ---------------- feeding ----------------
+    def feed(self) -> None:
+        """Drop a little fish at the cursor; the cat walks over and eats it."""
+        if not self.cfg.get("FEED_ENABLE", True):
+            return
+        if self.snack.active:
+            self.snack.stop()
+            self.seeking_food = False
+        if self.hunger >= float(self.cfg.get("FEED_FULL_LINE", 95.0)):
+            self.say("too full")
+            return
+        mx, my = get_cursor_pos()
+        self.snack.start(float(mx), float(my))
+
+    def _update_hunger(self) -> None:
+        """Hunger drains slowly; a very hungry cat starts begging."""
+        rate = float(self.cfg["HUNGER_DECAY_PER_MIN"]) / 60.0
+        self.hunger = max(0.0, min(float(self.cfg["HUNGER_MAX"]),
+                                   self.hunger - rate * (self.dt / 1000.0)))
+        if self.hunger < float(self.cfg["HUNGER_LOW"]):
+            self._hunger_say += self.dt
+            if self._hunger_say >= float(self.cfg.get("HUNGER_SAY_MS", 9000)):
+                self._hunger_say = 0.0
+                self.say("hungry...")
+        else:
+            self._hunger_say = 0.0
+
+    def _update_food_chase(self, fx: int, fy: int) -> None:
+        """Spot the fish and head straight for it; the speed boost lives in _update_physics."""
+        if self.state == STATE_SLEEP:
+            self.state = STATE_IDLE
+            self.idle_sub_state = IDLE_SUB_LOOK
+        self.seeking_food = True
+        if self.state in (STATE_IDLE, STATE_PET, STATE_SCRATCH, STATE_GROOM):
+            self.state = STATE_WALK
+        self.target_x, self.target_y = float(fx), float(fy)
+        if math.hypot(fx - self.x, fy - self.y) <= float(self.cfg["FEED_EAT_DIST"]):
+            self._on_eat()
+
+    def _on_eat(self) -> None:
+        if not self.snack.active:
+            return
+        self.snack.stop()
+        self.seeking_food = False
+        gain = float(self.cfg["FEED_HUNGER_GAIN"])
+        if self.hunger <= float(self.cfg["HUNGER_LOW"]):
+            gain *= 1.2          # a starving cat enjoys it a bit more
+        self.hunger = min(float(self.cfg["HUNGER_MAX"]), self.hunger + gain)
+        self.feed_count += 1
+        self.chase_interest = min(float(self.cfg["INTEREST_MAX"]),
+                                  self.chase_interest + float(self.cfg["INTEREST_PER_CLICK"]))
+        self.say("yum!")
+        if self.state == STATE_WALK:
+            self.state = STATE_IDLE
+            self.idle_sub_state = IDLE_SUB_LOOK
+            self.idle_timer = 700
+        self.trigger_jump()
+        self.save()
 
     def _update_laser_chase(self, mx: int, my: int) -> None:
         """The dot is the prey: ignore energy and interest decay, just chase it."""
@@ -2772,6 +3015,12 @@ class GnekoPet:
             self._draw_dest_marker()
             slow = 1.0
             speed_mult = 1.0
+            if self.seeking_food:
+                # a fish on the floor: trot over, no idle stops on the way
+                speed_mult = float(self.cfg["FEED_CHASE_SPEED_MULT"])
+
+        if self.hunger <= float(self.cfg["HUNGER_WEAK"]):
+            speed_mult *= 0.6          # starving: weak legs
 
         dx = self.target_x - self.x
         dy = self.target_y - self.y
@@ -2784,7 +3033,7 @@ class GnekoPet:
             self.spd_now = base * slow * speed_mult * k
             self.x += dx / dist * self.spd_now
             self.y += dy / dist * self.spd_now
-            if not self.is_chase_mode:
+            if not self.is_chase_mode and not self.seeking_food:
                 if random.random() < self.cfg["MEANDER_PAUSE_CHANCE"]:
                     if random.random() < 0.45:
                         self.state = STATE_IDLE
@@ -2949,6 +3198,7 @@ class GnekoPet:
             self.net.close()
         self.bubble.destroy()
         self.laser.destroy()
+        self.snack.destroy()
         try:
             self.root.destroy()
         except Exception:
