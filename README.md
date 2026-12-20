@@ -205,6 +205,8 @@ pwsh -File tools\build_exe.ps1 -Entry Gneko_en.py -Name Gneko-en   # 英文版
 
 猫有体力：追捕时消耗，发呆/睡觉恢复，低于阈值就懒得追了。
 
+追到位就停，不再原地打转：`chase_follow` 会一路贴到约 70px 就站住，`chase_shy` 退到 65px 那一圈也站住（以前是每帧往外弹一下又追回来，看着就像永远卡在同一个距离上）。另外，猫正趴在你光标边上（`sit_cursor`）时丢小鱼干或点亮激光笔，它会立刻起身去追，不会再钉在原地干瞪眼等到 `SIT_MAX_DURATION` 结束。
+
 追捕时系统箭头光标会换成 oneko 原版的小老鼠（`Gneko_png/mouse.png`，17×12，热点 8,7）：
 用 `CopyIcon` + `SetSystemCursor` 临时替换 `IDC_ARROW`，整个桌面生效但不影响 I 型光标；
 猫停下、被拎起或程序退出都会还原。万一被强杀没还原，执行 `py -3 Gneko.py --restore-cursor`。

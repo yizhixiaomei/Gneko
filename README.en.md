@@ -205,6 +205,8 @@ Chasing has four personalities; a sub-mode sticks for 0.9–2.6 s instead of bei
 
 The cat has stamina: chasing drains it, idling and sleeping restore it, and below a threshold it stops chasing.
 
+It closes in and stops instead of circling: `chase_follow` walks right up to about 70 px and holds, and `chase_shy` backs off to the 65 px ring and holds there too (it used to shove itself out and walk back every frame, which looked like being stuck at one distance forever). And if the cat happens to be sitting by your cursor (`sit_cursor`) when you drop a fish or light the laser pointer, it gets up and goes for it instead of staring at it until `SIT_MAX_DURATION` runs out.
+
 While chasing, the system arrow cursor is swapped for oneko's original mouse icon (`Gneko_png/mouse.png`, 17×12, hotspot 8,7). It works by temporarily replacing `IDC_ARROW` via `CopyIcon` + `SetSystemCursor`, so it applies to the whole desktop without affecting I-beam cursors. The cursor is restored when the cat stops chasing, when you pick it up, or when the app exits. If it ever gets killed before restoring, run `py -3 Gneko.py --restore-cursor`.
 
 **Feeding and hunger**: right-click the cat and pick `Feed it a fish`, or press `Ctrl+Alt+F` — a small fish drops just below the cursor (its own 32×20 always-on-top window, drawn in code with PIL rather than added as a new art asset). The cat heads straight for it, skipping the random mid-walk pauses, at `FEED_CHASE_SPEED_MULT` (1.9×) its normal pace. Within `FEED_EAT_DIST` (16 px) it gulps it down, says "yum!", hops once, and regains `FEED_HUNGER_GAIN` (30; 20% more if it was below `HUNGER_LOW`). An ignored fish disappears after 30 seconds.

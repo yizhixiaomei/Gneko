@@ -2782,12 +2782,20 @@ class GnekoPet:
         else:
             self._hunger_say = 0.0
 
+    def _break_sit(self) -> None:
+        """吃饭、追红点时趴着也得先起来，否则会钉在光标旁边。"""
+        if self.state in (STATE_SIT_ON_CURSOR, STATE_SIT_APPROACH):
+            self.sit_timer = 0.0
+            self.state = STATE_WALK
+            self.idle_sub_state = IDLE_SUB_LOOK
+
     def _update_food_chase(self, fx: int, fy: int) -> None:
         """看见小鱼干就直奔过去，饿了跑得更急（倍率在 _update_physics 里给）。"""
         if self.state == STATE_SLEEP:
             self.state = STATE_IDLE
             self.idle_sub_state = IDLE_SUB_LOOK
         self.seeking_food = True
+        self._break_sit()
         if self.state in (STATE_IDLE, STATE_PET, STATE_SCRATCH, STATE_GROOM):
             self.state = STATE_WALK
         self.target_x, self.target_y = float(fx), float(fy)
@@ -2820,6 +2828,10 @@ class GnekoPet:
         # 捕获冷却原本只在 _check_mouse_nearby 里递减，这里得自己扣，否则只会抓到一次
         if self.catch_cooldown > 0:
             self.catch_cooldown = max(0.0, self.catch_cooldown - self.dt)
+        if self.state == STATE_SLEEP:
+            self.state = STATE_IDLE
+            self.idle_sub_state = IDLE_SUB_LOOK
+        self._break_sit()
         if self.state in (STATE_IDLE, STATE_PET, STATE_SCRATCH):
             self.state = STATE_WALK
         if self.state == STATE_WALK:
@@ -3131,20 +3143,21 @@ class GnekoPet:
                 min_d = self.cfg["CHASE_MODE_FOLLOW_DIST_MIN"]
                 max_d = self.cfg["CHASE_MODE_FOLLOW_DIST_MAX"]
                 if dist_m > 0.1:
-                    if min_d < dist_m < max_d:
-                        self.target_x = mx - (mx - self.x) / dist_m * 22
-                        self.target_y = my - (my - self.y) / dist_m * 22
-                    elif dist_m >= max_d:
-                        self.target_x, self.target_y = float(mx), float(my)
+                    hold = min_d * 0.8
+                    if dist_m > hold:
+                        # 一路贴到 hold 距离，中途不再忽近忽远
+                        self.target_x = mx - (mx - self.x) / dist_m * hold
+                        self.target_y = my - (my - self.y) / dist_m * hold
                     else:
-                        self.target_x = self.x + (mx - self.x) / dist_m * 30
-                        self.target_y = self.y + (my - self.y) / dist_m * 30
+                        # 已经够近：站住等，往后退一步又追回来就是原地画圈
+                        self.target_x, self.target_y = self.x, self.y
                 speed_mult *= 0.85
             elif self.chase_sub_mode == CHASE_SUB_SHY:
                 shy = self.cfg["CHASE_MODE_SHY_BACKOFF_DIST"]
                 if 0.1 < dist_m < shy:
-                    self.target_x = self.x + (self.x - mx) / dist_m * 45
-                    self.target_y = self.y + (self.y - my) / dist_m * 45
+                    # 退到 shy 这一圈就站住，别每帧往外弹（弹一下又追回来就是原地画圈）
+                    self.target_x = mx + (self.x - mx) / dist_m * shy
+                    self.target_y = my + (self.y - my) / dist_m * shy
                 else:
                     self.target_x, self.target_y = float(mx), float(my)
                 speed_mult *= 0.7
