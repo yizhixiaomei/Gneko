@@ -402,6 +402,22 @@ def is_left_button_down() -> bool:
         return False
 
 
+def is_right_button_down() -> bool:
+    """Whether the right button is held (used by the popup menu)."""
+    if IS_LINUX:
+        s = x11()
+        try:
+            return bool(s and s.button3_down())
+        except Exception:
+            return False
+    if not IS_WIN:
+        return False
+    try:
+        return bool(ctypes.windll.user32.GetAsyncKeyState(0x02) & 0x8000)
+    except Exception:
+        return False
+
+
 def virtual_screen() -> Tuple[int, int, int, int]:
     """Origin and size of the virtual desktop (multi-monitor aware)."""
     if IS_WIN:
@@ -1527,6 +1543,158 @@ class MouseCursor:
 
 # ---------------------------------------------------------------- Main actor
 
+class PopMenu:
+    """A hand-drawn popup menu.
+
+    On this machine the native tk.Menu (vista theme) paints as a plain white
+    rectangle with no items at all. Rather than fight Tk's themed drawing, the
+    menu is a Toplevel full of plain Labels: same palette as the pet, and it
+    closes itself when you click anywhere outside.
+    """
+
+    BG = "#fbfbfd"
+    EDGE = "#c9ced8"
+    FG = "#1c1e24"
+    MUTE = "#8a8f9a"
+    HOVER = "#e7efff"
+    CHIP = "#eef1f6"
+    CHIP_HOVER = "#dfe6f3"
+    CHIP_ON = "#ffcf87"
+    SEP = "#e4e7ee"
+    FONT = ("Microsoft YaHei UI", 9)
+    SMALL = ("Microsoft YaHei UI", 8)
+
+    def __init__(self, root: tk.Tk, cfg: Dict[str, Any]):
+        self.root = root
+        self.cfg = cfg
+        self.win = tk.Toplevel(root)
+        self.win.withdraw()
+        self.win.overrideredirect(True)
+        try:
+            self.win.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        self.win.configure(bg=self.EDGE)
+        self.body = tk.Frame(self.win, bg=self.BG)
+        self.body.pack(padx=1, pady=1)
+        self.open_flag = False
+        self._poll_id: Optional[str] = None
+        self._geom = (0, 0, 0, 0)
+        self.win.bind("<FocusOut>", lambda _e: self.close())
+
+    # ---------------- 对外接口 ----------------
+    def is_open(self) -> bool:
+        return self.open_flag
+
+    def show(self, x: int, y: int, rows: List[tuple]) -> None:
+        self._fill(rows)
+        self.win.update_idletasks()
+        w = max(190, self.body.winfo_reqwidth())
+        h = self.body.winfo_reqheight()
+        vx, vy, vw, vh = virtual_screen()
+        x = max(vx, min(int(x), vx + vw - w - 4))
+        y = max(vy, min(int(y), vy + vh - h - 8))
+        self.win.geometry(f"{w}x{h}+{x}+{y}")
+        self._geom = (x, y, w, h)
+        self.win.deiconify()
+        self.win.lift()
+        self.open_flag = True
+        if self._poll_id:
+            try:
+                self.win.after_cancel(self._poll_id)
+            except Exception:
+                pass
+        self._poll_id = self.win.after(90, self._poll)
+
+    def close(self) -> None:
+        if not self.open_flag:
+            return
+        self.open_flag = False
+        if self._poll_id:
+            try:
+                self.win.after_cancel(self._poll_id)
+            except Exception:
+                pass
+            self._poll_id = None
+        try:
+            self.win.withdraw()
+        except tk.TclError:
+            pass
+
+    def destroy(self) -> None:
+        try:
+            self.win.destroy()
+        except tk.TclError:
+            pass
+
+    # ---------------- 内部 ----------------
+    def _fire(self, cb) -> None:
+        """Hide the menu first, then run the callback."""
+        self.close()
+        try:
+            self.win.after(10, cb)
+        except Exception:
+            pass
+
+    def _poll(self) -> None:
+        self._poll_id = None
+        if not self.open_flag:
+            return
+        x, y = get_cursor_pos()
+        gx, gy, gw, gh = self._geom
+        inside = gx <= x < gx + gw and gy <= y < gy + gh
+        if not inside and (is_left_button_down() or is_right_button_down()):
+            self.close()
+            return
+        self._poll_id = self.win.after(90, self._poll)
+
+    def _fill(self, rows: List[tuple]) -> None:
+        for w in self.body.winfo_children():
+            w.destroy()
+        for row in rows:
+            kind = row[0]
+            if kind == "sep":
+                tk.Frame(self.body, bg=self.SEP, height=1).pack(fill="x", padx=10, pady=3)
+            elif kind == "title":
+                tk.Label(self.body, text=row[1], bg=self.BG, fg=self.MUTE,
+                         font=self.SMALL, anchor="w").pack(fill="x", padx=14, pady=(6, 0))
+            elif kind == "cmd":
+                self._row(row[1], row[2])
+            elif kind == "check":
+                on = bool(row[2]())
+                self._row(("\u2713 " if on else "   ") + row[1], row[3],
+                          fg=self.FG if on else self.MUTE)
+            elif kind == "chips":
+                self._chips(row[1], row[2], row[3] if len(row) > 3 else 4)
+
+    def _row(self, text: str, cb, fg: Optional[str] = None) -> None:
+        lbl = tk.Label(self.body, text=text, bg=self.BG, fg=fg or self.FG,
+                       font=self.FONT, anchor="w", padx=12, pady=3, cursor="hand2")
+        lbl.pack(fill="x")
+        lbl.bind("<Enter>", lambda _e, w=lbl: w.configure(bg=self.HOVER))
+        lbl.bind("<Leave>", lambda _e, w=lbl: w.configure(bg=self.BG))
+        lbl.bind("<ButtonRelease-1>", lambda _e, c=cb: self._fire(c))
+
+    def _chips(self, title: str, options: List[tuple], per_line: int = 4) -> None:
+        wrap = tk.Frame(self.body, bg=self.BG)
+        wrap.pack(fill="x", padx=10, pady=(5, 1))
+        tk.Label(wrap, text=title, bg=self.BG, fg=self.MUTE, font=self.SMALL,
+                 anchor="w").pack(fill="x")
+        line = None
+        for i, (text, active, cb) in enumerate(options):
+            if i % per_line == 0:
+                line = tk.Frame(wrap, bg=self.BG)
+                line.pack(anchor="w", pady=(1, 0))
+            chip = tk.Label(line, text=text, font=self.FONT, padx=6, pady=1, cursor="hand2",
+                            bg=self.CHIP_ON if active else self.CHIP,
+                            fg="#1c1e24")
+            chip.pack(side="left", padx=(0, 5))
+            chip.bind("<ButtonRelease-1>", lambda _e, c=cb: self._fire(c))
+            if not active:
+                chip.bind("<Enter>", lambda _e, w=chip: w.configure(bg=self.CHIP_HOVER))
+                chip.bind("<Leave>", lambda _e, w=chip: w.configure(bg=self.CHIP))
+
+
 class GnekoPet:
     def __init__(self, root: tk.Tk, cfg: Dict[str, Any], config_path: Path):
         self.cfg = cfg
@@ -1827,69 +1995,74 @@ class GnekoPet:
 
     # ---------------- menu ----------------
     def _build_menu(self) -> None:
-        self.menu = tk.Menu(self.root, tearoff=0)
-
-        scale_menu = tk.Menu(self.menu, tearoff=0)
-        for s in (1, 2, 3, 4, 5, 6):
-            scale_menu.add_command(label=f"{s}x", command=lambda v=s: self.set_scale(v))
-        self.menu.add_cascade(label="Size", menu=scale_menu)
-
-        speed_menu = tk.Menu(self.menu, tearoff=0)
-        for label, mult in (("Lazy 0.7x", 0.7), ("Normal 1.0x", 1.0), ("Brisk 1.4x", 1.4)):
-            speed_menu.add_command(label=label, command=lambda m=mult: self.set_speed(m))
-        self.menu.add_cascade(label="Speed", menu=speed_menu)
-
         self.follow_var = tk.BooleanVar(value=bool(self.cfg["MULTICAT_CHASE_ENABLE"]))
-        self.menu.add_checkbutton(label="Follow cursor", variable=self.follow_var,
-                                  command=self._toggle_follow)
         self.bubble_var = tk.BooleanVar(value=bool(self.cfg.get("BUBBLE_ENABLE", True)))
-        self.menu.add_checkbutton(label="Speech bubbles", variable=self.bubble_var,
-                                  command=lambda: self._toggle_bubble(self.bubble_var.get()))
         self.remember_var = tk.BooleanVar(value=bool(self.cfg.get("REMEMBER_POSITION", True)))
-        self.menu.add_checkbutton(label="Remember last position", variable=self.remember_var,
-                                  command=self._toggle_remember)
         self.through_var = tk.BooleanVar(value=self.click_through)
-        self.menu.add_checkbutton(label="Click-through (Ctrl+Alt+G)", variable=self.through_var,
-                                  command=lambda: self.set_click_through(self.through_var.get()))
         self.mouse_var = tk.BooleanVar(value=self.mouse_cursor is not None)
-        self.menu.add_checkbutton(label="Mouse cursor while chased", variable=self.mouse_var,
-                                  command=self._toggle_mouse_cursor)
-        self.menu.add_separator()
-        self.menu.add_command(label="Take a nap", command=self.go_sleep)
-        self.menu.add_command(label="Wake it up", command=self.wake_up)
-        self.menu.add_command(label="Come to the cursor", command=self.jump_to_cursor)
-        self.menu.add_command(label="Spin around", command=self.trigger_spin_action)
-        self.menu.add_command(label="Flip over", command=self.trigger_flip)
-        self.menu.add_command(label="Hop", command=self.trigger_jump)
-        self.menu.add_command(label="Stretch", command=self.trigger_stretch)
-        self.menu.add_command(label="Laser pointer (Ctrl+Alt+L)", command=self.toggle_laser)
-        self.menu.add_command(label="Feed it a fish (Ctrl+Alt+F)", command=self.feed)
-        self.menu.add_separator()
-        # skins: preset sprite packs plus the original
-        skin_menu = tk.Menu(self.menu, tearoff=0)
         cur_skin = str(self.cfg.get("SKIN") or SKIN_CLASSIC).strip()
         if cur_skin.lower() in SKIN_CLASSIC_ALIASES:
             cur_skin = SKIN_CLASSIC
         self.skin_var = tk.StringVar(value=cur_skin)
-        skin_menu.add_radiobutton(label="Classic (B&W)", value=SKIN_CLASSIC,
-                                  variable=self.skin_var,
-                                  command=lambda: self.set_skin(SKIN_CLASSIC))
-        names = available_skins(self.cfg)
-        if names:
-            skin_menu.add_separator()
-        for name in names:
-            skin_menu.add_radiobutton(label=f"{skin_label(name)} ({name})", value=name,
-                                      variable=self.skin_var,
-                                      command=lambda n=name: self.set_skin(n))
-        self.menu.add_cascade(label="Skin", menu=skin_menu)
-        self.menu.add_command(label="Reload sprites", command=self.reload_sprites)
-        self.menu.add_command(label="Open sprite folder", command=self.open_asset_folder)
-        bg_menu = tk.Menu(self.menu, tearoff=0)
-        for c in self.cfg["BG_COLOR_PRESETS"]:
-            bg_menu.add_command(label=c, command=lambda v=c: self.set_bg_color(v))
-        self.menu.add_cascade(label="Background colour (debug)", menu=bg_menu)
-        self.menu.add_separator()
-        self.menu.add_command(label="Quit", command=self.quit)
+        self.popmenu = PopMenu(self.root, self.cfg)
+
+    def _menu_rows(self) -> List[tuple]:
+        rows: List[tuple] = []
+        rows.append(("chips", "Size", [
+            (f"{s}x", int(self.cfg["SCALE"]) == s, (lambda v=s: self.set_scale(v)))
+            for s in (1, 2, 3, 4, 5, 6)], 6))
+        cur_mult = float(self.cfg["BASE_SPEED"]) / 1.4
+        rows.append(("chips", "Speed", [
+            (label, abs(cur_mult - m) < 0.08, (lambda v=m: self.set_speed(v)))
+            for label, m in (("slow 0.7x", 0.7), ("normal 1.0x", 1.0), ("snappy 1.4x", 1.4))], 3))
+        rows.append(("sep",))
+        def flip(var, after) -> None:
+            var.set(not var.get())
+            after()
+
+        def mark(on: bool) -> str:
+            return "\u2713 " if on else ""
+
+        rows.append(("chips", "Toggles", [
+            (mark(self.follow_var.get()) + "Follow mouse", self.follow_var.get(),
+             lambda: flip(self.follow_var, self._toggle_follow)),
+            (mark(self.bubble_var.get()) + "Talk", self.bubble_var.get(),
+             lambda: flip(self.bubble_var, lambda: self._toggle_bubble(self.bubble_var.get()))),
+            (mark(self.remember_var.get()) + "Remember pos", self.remember_var.get(),
+             lambda: flip(self.remember_var, self._toggle_remember)),
+            (mark(self.through_var.get()) + "Click-through", self.through_var.get(),
+             lambda: flip(self.through_var, lambda: self.set_click_through(self.through_var.get()))),
+            (mark(self.mouse_var.get()) + "Mouse cursor", self.mouse_var.get(),
+             lambda: flip(self.mouse_var, self._toggle_mouse_cursor)),
+        ], 2))
+        rows.append(("sep",))
+        rows.append(("cmd", "Take a nap", self.go_sleep))
+        rows.append(("cmd", "Wake up", self.wake_up))
+        rows.append(("cmd", "Come to the cursor", self.jump_to_cursor))
+        rows.append(("chips", "Actions", [
+            ("Spin", False, self.trigger_spin_action),
+            ("Flip", False, self.trigger_flip),
+            ("Hop", False, self.trigger_jump),
+            ("Stretch", False, self.trigger_stretch)], 4))
+        rows.append(("cmd", "Laser pointer  Ctrl+Alt+L", self.toggle_laser))
+        rows.append(("cmd", "Feed it a fish  Ctrl+Alt+F", self.feed))
+        rows.append(("sep",))
+        cur_skin = self.skin_var.get()
+        skins = [("Classic", cur_skin == SKIN_CLASSIC,
+                  (lambda: self.set_skin(SKIN_CLASSIC)))]
+        for name in available_skins(self.cfg):
+            skins.append((skin_label(name), cur_skin == name,
+                          (lambda n=name: self.set_skin(n))))
+        rows.append(("chips", "Skin", skins, 4))
+        rows.append(("cmd", "Reload sprites", self.reload_sprites))
+        rows.append(("cmd", "Open asset folder", self.open_asset_folder))
+        cur_bg = str(self.cfg.get("CANVAS_BG_COLOR") or "")
+        rows.append(("chips", "Background (no transparency)", [
+            (c, cur_bg.lower() == c.lower(), (lambda v=c: self.set_bg_color(v)))
+            for c in self.cfg["BG_COLOR_PRESETS"]], 4))
+        rows.append(("sep",))
+        rows.append(("cmd", "Quit", self.quit))
+        return rows
 
     def _bind_events(self) -> None:
         self.canvas.bind("<ButtonPress-1>", self.on_drag_start)
@@ -1899,7 +2072,7 @@ class GnekoPet:
         self.canvas.bind("<Button-3>", self.on_right_click)
         self.canvas.bind("<Enter>", self.on_pointer_enter)
         self.canvas.bind("<Leave>", self.on_pointer_leave)
-        self.root.bind("<Escape>", lambda _: self.quit())
+        self.root.bind("<Escape>", lambda _: self._on_escape())
 
     # ---------------- settings ----------------
     def set_scale(self, new_scale: int) -> None:
@@ -2222,14 +2395,9 @@ class GnekoPet:
             self.state = STATE_IDLE
             self.idle_timer = 800
         try:
-            self.menu.tk_popup(event.x_root, event.y_root)
+            self.popmenu.show(event.x_root, event.y_root, self._menu_rows())
         except tk.TclError:
             pass
-        finally:
-            try:
-                self.menu.grab_release()
-            except tk.TclError:
-                pass
 
     def say(self, text: Optional[str] = None) -> None:
         now = time.monotonic()
@@ -3198,11 +3366,19 @@ class GnekoPet:
             self.net.close()
         self.bubble.destroy()
         self.laser.destroy()
+        self.popmenu.destroy()
         self.snack.destroy()
         try:
             self.root.destroy()
         except Exception:
             pass
+
+    def _on_escape(self) -> None:
+        """Esc closes the menu first, and only quits when nothing is open."""
+        if self.popmenu.is_open():
+            self.popmenu.close()
+            return
+        self.quit()
 
     def quit(self) -> None:
         self.shutdown()

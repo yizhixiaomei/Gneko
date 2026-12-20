@@ -294,6 +294,8 @@ py -3 Gneko.py --restore-cursor   # 只把系统光标恢复成默认箭头
 
 **光标还是老鼠？** 被强杀时来不及还原，执行 `py -3 Gneko.py --restore-cursor`。
 
+**右键菜单以前是一块白板？** 那是 Windows 原生 `tk.Menu` 在某些主题/DPI 组合下画不出内容（本项目作者那台机器上必现，v2.0.1 起已修）。现在右键菜单是自绘的：一个置顶 `Toplevel` + `Label` 拼出来，配色跟桌宠一致，点菜单外面任意位置或按 `Esc` 收起。
+
 **被别的窗口盖住？** 本项目用 `WS_EX_LAYERED | WS_EX_TOOLWINDOW` + `SetWindowPos` 置顶，某些全屏独占游戏会强制覆盖，属正常现象。
 
 **开了两只猫互不理睬？** 检查防火墙是否拦了 UDP 58231。

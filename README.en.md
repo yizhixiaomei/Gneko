@@ -291,6 +291,8 @@ Drop new sprites in with the same naming scheme and use "reload sprites" from th
 
 **The cursor is still a mouse?** It was killed before it could restore. Run `py -3 Gneko.py --restore-cursor`.
 
+**The right-click menu used to be a blank white box?** That is Windows' native `tk.Menu` failing to paint its items under some theme/DPI combinations (reproducible on the author's machine; fixed in v2.0.1). The menu is now hand-drawn from a `Toplevel` full of `Label`s in the pet's own palette, and it closes when you click anywhere outside it or press `Esc`.
+
 **Another window covers it?** It stays on top via `WS_EX_LAYERED | WS_EX_TOOLWINDOW` + `SetWindowPos`; some exclusive fullscreen games override that, which is expected.
 
 **Two cats ignore each other?** Check whether your firewall blocks UDP 58231.
