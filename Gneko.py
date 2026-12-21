@@ -1746,8 +1746,6 @@ class GnekoPet:
         self._apply_window_flags()
         if IS_LINUX:
             self._apply_shape()   # 先裁成整块，避免第一帧出现前闪出方框
-        if bool(self.cfg.get("CLICK_THROUGH", False)):
-            self.set_click_through(True, silent=True)
 
         # 运动状态
         self.target_x = self.x
@@ -1785,6 +1783,10 @@ class GnekoPet:
         self.seeking_food = False
         self.feed_count = 0
         self._hunger_say = 0.0
+        # 穿透点击要等 hunger 建好再应用：set_click_through 会存盘，
+        # 早于 hunger/时间戳初始化会把补扣用的时间戳冲掉
+        if bool(self.cfg.get("CLICK_THROUGH", False)):
+            self.set_click_through(True, silent=True)
         self.chase_interest = float(cfg["INTEREST_FLOOR"])
         self.is_chase_mode = False
         self.chase_sub_mode = CHASE_SUB_NORMAL
@@ -2257,8 +2259,11 @@ class GnekoPet:
         self.is_chase_mode = False
 
     def save(self) -> None:
-        # 饥饿度连同时间戳一起存，下次启动按关掉的时长补扣
-        self.cfg["HUNGER"] = round(float(self.hunger), 1)
+        # 饥饿度连同时间戳一起存，下次启动按关掉的时长补扣。
+        # 注意：初始化时如果配置里 CLICK_THROUGH=true，set_click_through 会先存一遍盘，
+        # 那时候 hunger 还没建好，所以这里必须容错（强制结束进程后再启动就踩这个坑）。
+        hunger = getattr(self, "hunger", self.cfg.get("HUNGER", self.cfg.get("HUNGER_MAX", 100.0)))
+        self.cfg["HUNGER"] = round(float(hunger), 1)
         self.cfg["HUNGER_TS"] = time.time()
         if self.cfg.get("SAVE_SETTINGS", True):
             save_config(self.config_path, self.cfg)

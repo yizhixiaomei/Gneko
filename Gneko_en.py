@@ -1756,8 +1756,6 @@ class GnekoPet:
         self._apply_window_flags()
         if IS_LINUX:
             self._apply_shape()   # clip to a full rect first so nothing flashes before frame 1
-        if bool(self.cfg.get("CLICK_THROUGH", False)):
-            self.set_click_through(True, silent=True)
 
         # motion state
         self.target_x = self.x
@@ -1795,6 +1793,10 @@ class GnekoPet:
         self.seeking_food = False
         self.feed_count = 0
         self._hunger_say = 0.0
+        # Apply click-through only after hunger exists: set_click_through saves,
+        # and saving earlier would wipe the timestamp used to catch up offline time
+        if bool(self.cfg.get("CLICK_THROUGH", False)):
+            self.set_click_through(True, silent=True)
         self.chase_interest = float(cfg["INTEREST_FLOOR"])
         self.is_chase_mode = False
         self.chase_sub_mode = CHASE_SUB_NORMAL
@@ -2267,8 +2269,11 @@ class GnekoPet:
         self.is_chase_mode = False
 
     def save(self) -> None:
-        # hunger is stored with its timestamp, so the next launch can catch up
-        self.cfg["HUNGER"] = round(float(self.hunger), 1)
+        # Hunger is stored with its timestamp so the next launch can catch up.
+        # During __init__ with CLICK_THROUGH=true, set_click_through() saves before
+        # hunger exists (this blew up after a force-kill), so stay defensive here.
+        hunger = getattr(self, "hunger", self.cfg.get("HUNGER", self.cfg.get("HUNGER_MAX", 100.0)))
+        self.cfg["HUNGER"] = round(float(hunger), 1)
         self.cfg["HUNGER_TS"] = time.time()
         if self.cfg.get("SAVE_SETTINGS", True):
             save_config(self.config_path, self.cfg)
