@@ -8,6 +8,7 @@ venv/
 # 运行时生成（首次启动会自动重建）
 Gneko_config.json
 Gneko.log
+Gneko_crash.log
 
 # 编辑器 / 工具
 .idea/

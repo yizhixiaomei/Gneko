@@ -58,6 +58,8 @@ def _xdg_dir(env_var: str, fallback: str) -> Path:
 CONFIG_DIR = _xdg_dir("XDG_CONFIG_HOME", ".config") if IS_LINUX else APP_DIR
 STATE_DIR = _xdg_dir("XDG_STATE_HOME", ".local/state") if IS_LINUX else APP_DIR
 LOG_FILE = STATE_DIR / "Gneko.log"
+CRASH_FILE = STATE_DIR / "Gneko_crash.log"
+APP_VERSION = "2.0.3"
 
 
 def default_config_path() -> Path:
@@ -80,25 +82,64 @@ def log(msg: str) -> None:
         pass
 
 
-def log_exception(where: str = "") -> None:
+def _write_crash(where: str, text: str) -> None:
+    """崩溃单独留一份：带版本和环境，用户原样发过来就能定位。"""
     try:
-        import traceback
-        log(f"[ERROR]{(' ' + where) if where else ''}\n{traceback.format_exc()}")
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        head = (f"==== {time.strftime('%Y-%m-%d %H:%M:%S')}  v{APP_VERSION}"
+                f"  {where or '-'} ====\n"
+                f"python {sys.version.split()[0]}  platform {sys.platform}\n")
+        mode = "a" if CRASH_FILE.exists() and CRASH_FILE.stat().st_size < 256 * 1024 else "w"
+        with open(CRASH_FILE, mode, encoding="utf-8") as f:
+            f.write(head + text + "\n")
     except Exception:
         pass
 
 
+def log_exception(where: str = "") -> None:
+    try:
+        import traceback
+        text = traceback.format_exc()
+        log(f"[ERROR]{(' ' + where) if where else ''}\n{text}")
+        _write_crash(where, text)
+    except Exception:
+        pass
+
+
+# Tk 回调异常里要能拿到 app 说话：main() 建好实例就塞进来
+_APP_HOLDER: Dict[str, Any] = {}
+
+
 def install_exception_hooks() -> None:
+    """主线程、子线程的未捕获异常都要落到磁盘，别让 pythonw 悄悄消失。"""
     def _hook(exc_type, exc, tb):
         if issubclass(exc_type, KeyboardInterrupt):
             return
         try:
             import traceback
-            log("[FATAL]\n" + "".join(traceback.format_exception(exc_type, exc, tb)))
+            text = "".join(traceback.format_exception(exc_type, exc, tb))
+            log("[FATAL]\n" + text)
+            _write_crash("fatal", text)
         except Exception:
             pass
 
     sys.excepthook = _hook
+    try:
+        def _thread_hook(args):
+            if args.exc_type is SystemExit:
+                return
+            try:
+                import traceback
+                text = "".join(traceback.format_exception(
+                    args.exc_type, args.exc_value, args.exc_traceback))
+                name = args.thread.name if args.thread else "-"
+                log(f"[FATAL][thread {name}]\n" + text)
+                _write_crash(f"thread {name}", text)
+            except Exception:
+                pass
+        threading.excepthook = _thread_hook
+    except Exception:
+        pass
 
 
 def is_key_down(vk: int) -> bool:
@@ -298,6 +339,23 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "FEED_LIFETIME_SEC": 30.0,
     "HUNGER": 100.0,
     "HUNGER_TS": 0,
+    # 亲密度：喂饱、撸出呼噜、抓到红点都会涨；长久不理它才会慢慢掉
+    # 20 更黏人 / 50 会看着你 / 80 会给你叼小东西
+    "INTIMACY_ENABLE": True,
+    "INTIMACY_MAX": 100.0,
+    "INTIMACY": 0.0,
+    "INTIMACY_TS": 0,
+    "INTIMACY_DECAY_PER_DAY": 5.0,
+    "INTIMACY_PER_FEED": 3.0,
+    "INTIMACY_PER_PURR": 2.0,
+    "INTIMACY_PER_CATCH": 1.0,
+    "INTIMACY_PER_FOLLOW": 0.5,
+    "INTIMACY_PER_TRINKET": 1.5,
+    "INTIMACY_TIER_1": 20.0,
+    "INTIMACY_TIER_2": 50.0,
+    "INTIMACY_TIER_3": 80.0,
+    "TRINKET_COOLDOWN_MS": 120000.0,
+    "TRINKET_LIFETIME_SEC": 9.0,
     "REMEMBER_POSITION": True,
     "LAST_X": -1,
     "LAST_Y": -1,
@@ -1396,6 +1454,45 @@ class Snack:
             pass
 
 
+class Trinket(Snack):
+    """亲密度够高时猫会叼回来的小玩意：一颗亮蓝珠子，掉在地上也好看。"""
+
+    W, H = 16, 16
+
+    def _draw(self) -> None:
+        w = h = 16
+        self.canvas.create_oval(2, 2, w - 2, h - 2, fill="#4aa3ff", outline="#1f5f9e")
+        self.canvas.create_oval(5, 4, 8, 7, fill="#cfe8ff", outline="")
+
+    def _mask(self) -> Optional[bytes]:
+        try:
+            img = Image.new("L", (self.W, self.H), 0)
+            ImageDraw.Draw(img).ellipse([2, 2, self.W - 2, self.H - 2], fill=255)
+            return img.convert("1").tobytes()
+        except Exception:
+            return None
+
+
+def foreground_window_rect(exclude_hwnd: int = 0) -> Optional[Tuple[int, int, int, int]]:
+    """当前前台窗口的屏幕矩形（仅 Windows）；用来让猫“看着你”。"""
+    if not IS_WIN:
+        return None
+    try:
+        from ctypes import wintypes
+        u = ctypes.windll.user32
+        hwnd = int(u.GetForegroundWindow() or 0)
+        if not hwnd or hwnd == int(exclude_hwnd or 0):
+            return None
+        rect = wintypes.RECT()
+        if not u.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return None
+        if rect.right - rect.left < 220 or rect.bottom - rect.top < 140:
+            return None
+        return (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom))
+    except Exception:
+        return None
+
+
 # ---------------------------------------------------------------- 老鼠光标
 
 class BITMAPINFOHEADER(ctypes.Structure):
@@ -1656,6 +1753,9 @@ class PopMenu:
                           fg=self.FG if on else self.MUTE)
             elif kind == "chips":
                 self._chips(row[1], row[2], row[3] if len(row) > 3 else 4)
+            elif kind == "meter":
+                self._meter(row[1], float(row[2]), float(row[3]),
+                            row[4] if len(row) > 4 else "")
 
     def _row(self, text: str, cb, fg: Optional[str] = None) -> None:
         lbl = tk.Label(self.body, text=text, bg=self.BG, fg=fg or self.FG,
@@ -1664,6 +1764,25 @@ class PopMenu:
         lbl.bind("<Enter>", lambda _e, w=lbl: w.configure(bg=self.HOVER))
         lbl.bind("<Leave>", lambda _e, w=lbl: w.configure(bg=self.BG))
         lbl.bind("<ButtonRelease-1>", lambda _e, c=cb: self._fire(c))
+
+    def _meter(self, label: str, value: float, vmax: float, note: str = "") -> None:
+        """细进度条：亲密度这类“慢慢涨”的数值，别做成一堆按钮。"""
+        wrap = tk.Frame(self.body, bg=self.BG)
+        wrap.pack(fill="x", padx=12, pady=(5, 1))
+        head = tk.Frame(wrap, bg=self.BG)
+        head.pack(fill="x")
+        tk.Label(head, text=label, bg=self.BG, fg=self.MUTE, font=self.SMALL).pack(side="left")
+        tk.Label(head, text=f"{value:.0f} / {vmax:.0f}", bg=self.BG, fg=self.FG,
+                 font=self.SMALL).pack(side="right")
+        bar = tk.Canvas(wrap, height=6, width=250, bg="#e9ecf2",
+                        highlightthickness=0, bd=0)
+        bar.pack(fill="x", pady=(3, 0))
+        frac = 0.0 if vmax <= 0 else max(0.0, min(1.0, value / vmax))
+        if frac > 0:
+            bar.create_rectangle(0, 0, int(250 * frac), 6, fill="#ffb84d", width=0)
+        if note:
+            tk.Label(wrap, text=note, bg=self.BG, fg=self.MUTE, font=self.SMALL,
+                     anchor="w", justify="left", wraplength=248).pack(fill="x", pady=(2, 0))
 
     def _chips(self, title: str, options: List[tuple], per_line: int = 4) -> None:
         wrap = tk.Frame(self.body, bg=self.BG)
@@ -1783,6 +1902,19 @@ class GnekoPet:
         self.seeking_food = False
         self.feed_count = 0
         self._hunger_say = 0.0
+        # 亲密度：0-100，喂饱、撸出呼噜、抓到红点会涨；离线那段时间按天温和衰减
+        self.intimacy = float(cfg.get("INTIMACY") or 0.0)
+        self._intimacy_ts = float(cfg.get("INTIMACY_TS") or 0.0)
+        self.intimacy = max(0.0, min(float(cfg["INTIMACY_MAX"]), self.intimacy))
+        if self._intimacy_ts > 0:
+            idle_day = max(0.0, (time.time() - self._intimacy_ts) / 86400.0)
+            self.intimacy = max(0.0, self.intimacy
+                                - float(cfg["INTIMACY_DECAY_PER_DAY"]) * idle_day)
+        self._fg_timer = 0.0
+        self._fg_rect = None
+        self.trinket_phase = "none"
+        self.carrying = False
+        self.trinket_cd = float(cfg.get("TRINKET_COOLDOWN_MS", 120000.0)) * 0.5
         # 穿透点击要等 hunger 建好再应用：set_click_through 会存盘，
         # 早于 hunger/时间戳初始化会把补扣用的时间戳冲掉
         if bool(self.cfg.get("CLICK_THROUGH", False)):
@@ -1850,11 +1982,15 @@ class GnekoPet:
         self.bubble = Bubble(root, cfg)
         self.laser = LaserDot(root, cfg)
         self.snack = Snack(root, cfg)
+        self.trinket = Trinket(root, cfg)
         self._build_menu()
         self._bind_events()
 
         self._last_tick = time.perf_counter()
         self._last_err_log = 0.0
+        # 崩溃兜底：连续出错计数 + 停表标记
+        self._tick_errors = 0
+        self._tick_halted = False
         self._after_id: Optional[str] = None
         self._alive = True
         self._t0 = time.monotonic()
@@ -2027,6 +2163,9 @@ class GnekoPet:
             (mark(self.mouse_var.get()) + "被追时变老鼠", self.mouse_var.get(),
              lambda: flip(self.mouse_var, self._toggle_mouse_cursor)),
         ], 2))
+        rows.append(("sep",))
+        rows.append(("meter", "亲密度", float(self.intimacy),
+                      float(self.cfg["INTIMACY_MAX"]), self._intimacy_note()))
         rows.append(("sep",))
         rows.append(("cmd", "睡一会儿", self.go_sleep))
         rows.append(("cmd", "叫醒它", self.wake_up))
@@ -2265,6 +2404,9 @@ class GnekoPet:
         hunger = getattr(self, "hunger", self.cfg.get("HUNGER", self.cfg.get("HUNGER_MAX", 100.0)))
         self.cfg["HUNGER"] = round(float(hunger), 1)
         self.cfg["HUNGER_TS"] = time.time()
+        # 亲密度同理：值 + 时间戳一起存，离线衰减才补得回来
+        self.cfg["INTIMACY"] = round(float(getattr(self, "intimacy", 0.0)), 1)
+        self.cfg["INTIMACY_TS"] = time.time()
         if self.cfg.get("SAVE_SETTINGS", True):
             save_config(self.config_path, self.cfg)
 
@@ -2482,17 +2624,60 @@ class GnekoPet:
             return
         try:
             self._step()
+            if self._tick_errors:
+                log(f"[Gneko] 已恢复正常（此前连续出错 {self._tick_errors} 次）")
+            self._tick_errors = 0
         except Exception:
-            now = time.monotonic()
-            if now - self._last_err_log > 5:
-                self._last_err_log = now
-                log_exception("tick")
-        if not self._alive:
+            self._on_tick_error()
+        if not self._alive or self._tick_halted:
             return
         try:
             self._after_id = self.root.after(self._next_interval(), self._tick)
         except Exception:
             pass
+
+    def _on_tick_error(self) -> None:
+        """单帧出错不崩：记盘、把状态拉回安全区；连续出错太多就停下来等人处理。"""
+        self._tick_errors += 1
+        try:
+            import traceback
+            text = traceback.format_exc()
+        except Exception:
+            text = ""
+        now = time.monotonic()
+        if now - self._last_err_log > 5:
+            self._last_err_log = now
+            log(f"[ERROR] tick\n{text}")
+            try:
+                _write_crash("tick", text)
+            except Exception:
+                pass
+        # 半截状态最容易把下一帧继续带崩，先清干净再继续
+        try:
+            self.is_dragging = False
+            self.is_chase_mode = False
+            self.seeking_food = False
+            self.trinket_phase = "none"
+            self.carrying = False
+            self.target_x = self.x
+            self.target_y = self.y
+            if self.state not in ACTION_STATES and self.state != STATE_FLUNG:
+                self.state = STATE_IDLE
+                self.idle_sub_state = IDLE_SUB_STATIC
+                self.idle_timer = self._rand_idle()
+        except Exception:
+            pass
+        if self._tick_errors >= 15:
+            self._tick_halted = True
+            try:
+                self.say("我有点不对劲…")
+            except Exception:
+                pass
+            log("[FATAL] tick 连续出错 %d 次，已停止动画循环；右键菜单仍可用" % self._tick_errors)
+            try:
+                _write_crash("tick-halted", text)
+            except Exception:
+                pass
 
     def _step(self) -> None:
         now = time.perf_counter()
@@ -2517,6 +2702,7 @@ class GnekoPet:
             self.spin_cooldown = max(0.0, self.spin_cooldown - self.dt)
 
         self._update_hunger()
+        self._update_intimacy()
 
         mx, my = get_cursor_pos()
         laser_live = self.laser.update(self.dt, self.bounds, (mx, my))
@@ -2529,6 +2715,9 @@ class GnekoPet:
                 self.seeking_food = False
         else:
             food_live = self.snack.update(self.dt, self.bounds)
+            # 叼回来放下的小珠子也有寿命，到点自己消失
+            if self.trinket_phase == "none" and self.trinket.active:
+                self.trinket.update(self.dt, self.bounds)
             if food_live:
                 mx, my = self.snack.centre()
             elif self.seeking_food:
@@ -2568,9 +2757,15 @@ class GnekoPet:
                 self._update_laser_chase(mx, my)
             elif self.snack.active:
                 self._update_food_chase(mx, my)
+            elif self.trinket_phase == "fetch":
+                self._update_trinket_chase()
+            elif self.trinket_phase == "carry":
+                self._update_trinket_carry(mx, my)
             else:
                 self._update_pet()
                 self._update_avoid(mx, my)
+                self._maybe_fetch_trinket()
+                self._watch_foreground()
                 self._update_sit(mx, my)
                 self._check_mouse_nearby(mx, my)
             self._update_state_timers()
@@ -2590,6 +2785,7 @@ class GnekoPet:
                       f"d={self._dbg_dist:.0f} mvel={self.mouse_vel:.0f} still={self.mouse_still:.0f} catch={self.catch_count} "
                       f"interest={self.chase_interest:.0f} energy={self.energy:.0f} "
                       f"hunger={self.hunger:.0f} food={self.snack.active} "
+                      f"intimacy={self.intimacy:.0f} trinket={self.trinket_phase} "
                       f"pos=({self.x:.0f},{self.y:.0f}) scale={self.scale}x fps~{1000 / max(self.dt, 1):.0f}")
             except Exception:
                 pass
@@ -2755,6 +2951,7 @@ class GnekoPet:
                                           self.chase_interest
                                           + float(self.cfg["INTEREST_PER_CLICK"]))
                 self.say("呼噜噜~")
+                self._gain_intimacy(float(self.cfg["INTIMACY_PER_PURR"]), quiet=True)
         elif not self.pet_happy:
             if self.pet_hold >= float(self.cfg.get("PET_HAPPY_MS", 3800)):
                 self.pet_happy = True
@@ -2773,6 +2970,138 @@ class GnekoPet:
             return
         mx, my = get_cursor_pos()
         self.snack.start(float(mx), float(my))
+
+    # ---------------- 亲密度 ----------------
+    def _update_intimacy(self) -> None:
+        """不管它也会掉，但掉得很慢（默认每天 5 点），不至于一夜清零。"""
+        if not self.cfg.get("INTIMACY_ENABLE", True):
+            return
+        rate = float(self.cfg["INTIMACY_DECAY_PER_DAY"]) / 86400.0
+        self.intimacy = max(0.0, self.intimacy - rate * (self.dt / 1000.0))
+
+    def _gain_intimacy(self, amount: float, quiet: bool = False) -> None:
+        if not self.cfg.get("INTIMACY_ENABLE", True) or amount <= 0:
+            return
+        before = self.intimacy
+        self.intimacy = min(float(self.cfg["INTIMACY_MAX"]), before + float(amount))
+        for key, msg in (("INTIMACY_TIER_1", "好像更喜欢你了"),
+                         ("INTIMACY_TIER_2", "现在会盯着你看"),
+                         ("INTIMACY_TIER_3", "以后给你叼小玩意")):
+            t = float(self.cfg[key])
+            if before < t <= self.intimacy and not quiet:
+                self.say(msg)
+                log(f"[Gneko] 亲密度解锁 {key}: {self.intimacy:.1f}")
+
+    def _sit_chance(self) -> float:
+        """亲密度越高越爱贴过来趴着（原来固定 10%）。"""
+        base = float(self.cfg["SIT_ON_CURSOR_CHANCE"])
+        if self.intimacy >= float(self.cfg["INTIMACY_TIER_1"]):
+            base = max(base, 0.10 + 0.25 * self.intimacy / max(1.0, float(self.cfg["INTIMACY_MAX"])))
+        return base
+
+    def _watch_foreground(self) -> None:
+        """亲密度 50 以上：你换了窗口，它会朝那边走两步再看你。"""
+        if not self.cfg.get("INTIMACY_ENABLE", True):
+            return
+        if self.intimacy < float(self.cfg["INTIMACY_TIER_2"]):
+            return
+        self._fg_timer += self.dt
+        if self._fg_timer < 900:
+            return
+        self._fg_timer = 0.0
+        try:
+            rect = foreground_window_rect(int(getattr(self, "hwnd", 0) or 0))
+        except Exception:
+            rect = None
+        if not rect or rect == self._fg_rect:
+            return
+        self._fg_rect = rect
+        if self.state not in (STATE_IDLE, STATE_WALK) or self.is_chase_mode or self.is_dragging:
+            return
+        if self.snack.active or self.laser.active or self.trinket_phase != "none":
+            return
+        x0, y0, x1, y1 = rect
+        bx0, by0, bx1, by1 = self.bounds
+        tx = max(float(bx0 + 4), min(float(x1 - 45), float(bx1 - self.pet_w - 4)))
+        ty = max(float(by0 + 4), min(float(y1 - 50), float(by1 - self.pet_h - 4)))
+        if math.hypot(tx - self.x, ty - self.y) < 40:
+            return
+        self.target_x, self.target_y = tx, ty
+        self.state = STATE_WALK
+
+    def _maybe_fetch_trinket(self) -> None:
+        """亲密度 80 以上：偶尔去屏幕边上叼个小珠子回来放你光标旁边。"""
+        if self.trinket_cd > 0:
+            self.trinket_cd = max(0.0, self.trinket_cd - self.dt)
+            return
+        if not self.cfg.get("INTIMACY_ENABLE", True):
+            return
+        if self.intimacy < float(self.cfg["INTIMACY_TIER_3"]):
+            return
+        if self.state != STATE_IDLE or self.is_chase_mode or self.is_dragging:
+            return
+        if self.snack.active or self.laser.active or self.trinket.active:
+            return
+        if random.random() > 0.08 * (self.dt / 1000.0):     # 平均一分多钟一次
+            return
+        x0, y0, x1, y1 = self.bounds
+        side_x = x0 + 10 if random.random() < 0.5 else x1 - 26
+        py = random.randint(y0 + 40, max(y0 + 41, y1 - 70))
+        self.trinket.start(float(side_x), float(py))
+        self.trinket.life = float(self.cfg.get("TRINKET_LIFETIME_SEC", 9.0)) * 6
+        self.trinket_phase = "fetch"
+        self.state = STATE_WALK
+        self.say("去捡个东西")
+
+    def _update_trinket_chase(self) -> None:
+        tx, ty = self.trinket.centre()
+        self._break_sit()
+        if self.state in (STATE_IDLE, STATE_PET, STATE_SCRATCH, STATE_GROOM):
+            self.state = STATE_WALK
+        self.target_x, self.target_y = float(tx), float(ty)
+        if math.hypot(tx - self.x, ty - self.y) <= 16.0:
+            self.trinket.stop()
+            self.trinket_phase = "carry"
+            self.carrying = True
+            self.say("叼住啦")
+
+    def _update_trinket_carry(self, mx: int, my: int) -> None:
+        self._break_sit()
+        if self.state in (STATE_IDLE, STATE_PET, STATE_SCRATCH, STATE_GROOM):
+            self.state = STATE_WALK
+        self.target_x, self.target_y = float(mx) + 10.0, float(my) + 22.0
+        if math.hypot(mx - self.x, my - self.y) <= 36.0:
+            self.carrying = False
+            self.trinket_phase = "none"
+            self.trinket.start(float(mx) + 14.0, float(my) + 18.0)
+            self.trinket.life = float(self.cfg.get("TRINKET_LIFETIME_SEC", 9.0))
+            self.trinket_cd = float(self.cfg["TRINKET_COOLDOWN_MS"])
+            self._gain_intimacy(float(self.cfg["INTIMACY_PER_TRINKET"]), quiet=True)
+            self.say("给你的")
+            if self.state == STATE_WALK:
+                self.state = STATE_IDLE
+                self.idle_sub_state = IDLE_SUB_LOOK
+                self.idle_timer = 900
+            self.save()
+
+    def _intimacy_note(self) -> str:
+        if not self.cfg.get("INTIMACY_ENABLE", True):
+            return "已关闭（INTIMACY_ENABLE=false）"
+        got: List[str] = []
+        nxt = None
+        for key, name in (("INTIMACY_TIER_1", "黏人"), ("INTIMACY_TIER_2", "看着你"),
+                          ("INTIMACY_TIER_3", "叼东西")):
+            t = float(self.cfg[key])
+            if self.intimacy >= t:
+                got.append(name)
+            elif nxt is None:
+                nxt = (t, name)
+        if nxt is None:
+            return "已全解锁：" + " · ".join(got)
+        gap = nxt[0] - self.intimacy
+        if got:
+            return "已解锁：" + " · ".join(got) + f"　下一个「{nxt[1]}」还差 {gap:.0f}"
+        return f"还差 {gap:.0f} 解锁「{nxt[1]}」"
 
     def _update_hunger(self) -> None:
         """饥饿度缓慢下降；太饿的时候会自己喊饿。"""
@@ -2825,6 +3154,7 @@ class GnekoPet:
             self.idle_sub_state = IDLE_SUB_LOOK
             self.idle_timer = 700
         self.trigger_jump()
+        self._gain_intimacy(float(self.cfg["INTIMACY_PER_FEED"]))
         self.save()
 
     def _update_laser_chase(self, mx: int, my: int) -> None:
@@ -2989,6 +3319,7 @@ class GnekoPet:
             self.laser.catches += 1
             self.chase_mode_timer = 0.0
             self.say("抓到啦")
+            self._gain_intimacy(float(self.cfg["INTIMACY_PER_CATCH"]), quiet=True)
             if self.laser.catches >= max(1, int(self.cfg.get("LASER_MAX_CATCH", 6))):
                 self.stop_laser()
                 self.catch_cooldown = float(self.cfg["CHASE_CATCH_COOLDOWN"])
@@ -3019,6 +3350,7 @@ class GnekoPet:
             self.idle_sub_state = IDLE_SUB_STATIC
             self.idle_timer = 600
         self.say("抓到啦")
+        self._gain_intimacy(float(self.cfg["INTIMACY_PER_FOLLOW"]), quiet=True)
 
     def _update_state_timers(self) -> None:
         if self.state == STATE_PET and self.stun_timer > 0:
@@ -3096,7 +3428,7 @@ class GnekoPet:
 
         mx, my = get_cursor_pos()
         dist = math.hypot(mx - self.x, my - self.y)
-        if dist < 240 and random.random() < self.cfg["SIT_ON_CURSOR_CHANCE"]:
+        if dist < 240 and random.random() < self._sit_chance():
             self.state = STATE_SIT_APPROACH
             return
 
@@ -3435,14 +3767,28 @@ def main() -> None:
         cfg["DEBUG_MODE"] = True
     save_config(config_path, cfg)
 
-    print("==== Gneko 桌宠 v2 启动 ====")
+    print(f"==== Gneko 桌宠 v{APP_VERSION} 启动 ====")
     print(f"[Gneko] 配置: {config_path}")
     print(f"[Gneko] 素材: {resolve_asset_dir(cfg)}（皮肤 {cfg.get('SKIN') or SKIN_CLASSIC}）")
 
     root = tk.Tk()
     setup_fonts()
-    root.report_callback_exception = lambda *_: log_exception("tk-callback")
+    def _tk_crash(*_args):
+        """Tk 回调里的异常：记盘、限次提示，别让错误把界面刷成一片空白。"""
+        _tk_crash.count += 1
+        log_exception("tk-callback")
+        if _tk_crash.count >= 12 and not _tk_crash.warned:
+            _tk_crash.warned = True
+            log("[WARN] Tk 回调异常次数过多，界面可能已不完整")
+            try:
+                _APP_HOLDER["app"].say("我有点不对劲…")
+            except Exception:
+                pass
+    _tk_crash.count = 0
+    _tk_crash.warned = False
+    root.report_callback_exception = _tk_crash
     app = GnekoPet(root, cfg, config_path)
+    _APP_HOLDER["app"] = app
     log(f"[Gneko] 启动：{app.scale}x {app.pet_w}x{app.pet_h} 透明={app.transparent_ok} "
         f"帧={app.bank.count} 位置=({app.x:.0f},{app.y:.0f})")
     print(f"[Gneko] 素材帧 {app.bank.count} 张，缩放 {app.scale}x，"

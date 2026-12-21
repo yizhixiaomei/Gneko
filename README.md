@@ -75,7 +75,7 @@ py -3 tools/make_skins.py
 Get-FileHash ".\Gneko-vX.Y.Z-windows-x64.exe" -Algorithm SHA256
 ```
 
-exe 首次启动会在**自己所在目录**生成 `Gneko_config.json` 与 `Gneko.log`，右键菜单、换皮肤、命令行参数全部和源码版一致。
+exe 首次启动会在**自己所在目录**生成 `Gneko_config.json`、`Gneko.log` 与 `Gneko_crash.log`（崩溃时才写内容），右键菜单、换皮肤、命令行参数全部和源码版一致。
 
 ## 环境要求
 
@@ -215,6 +215,25 @@ pwsh -File tools\build_exe.ps1 -Entry Gneko_en.py -Name Gneko-en   # 英文版
 
 饥饿度是会掉的状态：每分钟掉 `HUNGER_DECAY_PER_MIN`（4 点），低于 `HUNGER_LOW`（30）会不时念叨「饿…」，低于 `HUNGER_WEAK`（5）走路速度只剩 60%（腿软）。吃到 `FEED_FULL_LINE`（95）以上再喂，它会说「吃不下了」不接。饥饿度和时间戳都存在 `Gneko_config.json` 里（`HUNGER` / `HUNGER_TS`），关掉程序期间也照常算，重开时按离开的分钟数补扣——放一整天不管，回来它已经在喊饿了。`FEED_ENABLE` 关掉就完全没有这套。
 
+**亲密度（v2.0.3 新增）**：0–100，慢慢涨，掉得很慢。喂一条鱼 +3（`INTIMACY_PER_FEED`）、撸出呼噜 +2（`INTIMACY_PER_PURR`）、拍到红点 +1（`INTIMACY_PER_CATCH`）、追到光标跟前 +0.5（`INTIMACY_PER_FOLLOW`）。不管它每天掉 `INTIMACY_DECAY_PER_DAY`（5 点），关掉程序那段时间也照算——但一天不看它也就掉 5 点，不会一夜清零。
+
+三档解锁全是**行为变化**，没有新素材、不弹成就框：
+
+| 亲密度 | 行为 |
+| --- | --- |
+| 20 | 更黏人：鼠标停住时主动凑到光标边趴下的概率从固定 10% 涨到最高约 35% |
+| 50 | 看着你：你切换前台窗口时，它会朝那个窗口走几步再坐下（每 0.9 秒探一次，只在发呆/走路时生效，不打断追捕和吃饭） |
+| 80 | 叼东西：偶尔（平均一分多钟）跑到屏幕边上叼回一颗亮蓝珠子，放到你光标旁边说「给你的」，珠子 9 秒后消失，120 秒内不会再捡 |
+
+右键菜单上半部分有一条「亲密度 42 / 100」的细进度条，下面一行小字写着已解锁哪几档、离下一档还差多少。`INTIMACY_ENABLE` 关掉后加成、衰减、菜单进度条一并停掉。
+
+**崩溃兜底（v2.0.3 新增）**：目标只有一个——猫不能无声消失。
+
+- 主线程、子线程的未捕获异常都进 `Gneko_crash.log`（带版本号、Python 版本、平台、时间和 traceback），日志超 256 KB 自动轮换重写。
+- 动画主循环单帧出错不再直接把整只猫搞没：记盘 → 把状态拉回安全区（停止追捕、放下鱼干/珠子、回到发呆）→ 三秒后继续跑；连续出错 15 次才会停下动画循环，停之前说一句「我有点不对劲…」并写崩溃日志，**右键菜单仍然可用**，能正常退出。
+- Tk 回调里的异常独立计数，出错太多只提示一次，不会刷屏把界面刷死。
+- 启动横幅从 `v2` 改成明确的版本号（现在是 `v2.0.3`），和崩溃日志里的版本对得上，报 bug 时对一眼就知道是哪个包。
+
 ## 配置
 
 `Gneko_config.json` 缺项自动补默认值，未知项启动时提示并忽略。常用项：
@@ -237,6 +256,11 @@ pwsh -File tools\build_exe.ps1 -Entry Gneko_en.py -Name Gneko-en   # 英文版
 | `HUNGER_DECAY_PER_MIN` | `4.0` | 每分钟掉多少饥饿度 |
 | `FEED_HUNGER_GAIN` | `30.0` | 吃一条鱼回多少 |
 | `HUNGER_LOW` | `30.0` | 低于此值开始喊饿 |
+| `INTIMACY_ENABLE` | `true` | 亲密度总开关 |
+| `INTIMACY_DECAY_PER_DAY` | `5.0` | 每天不理会掉多少亲密度 |
+| `INTIMACY_PER_FEED` | `3.0` | 吃一条鱼涨多少 |
+| `INTIMACY_TIER_1/2/3` | `20/50/80` | 三档解锁线 |
+| `TRINKET_COOLDOWN_MS` | `120000` | 叼完一次小东西的冷却 |
 | `CLICK_THROUGH` | `false` | 穿透点击 |
 | `ENABLE_MULTICAT_NET` | `true` | 多猫联机（UDP 58231） |
 

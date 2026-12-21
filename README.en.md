@@ -75,7 +75,7 @@ To confirm you really got the original build, hash the file after downloading an
 Get-FileHash ".\Gneko-vX.Y.Z-windows-x64.exe" -Algorithm SHA256
 ```
 
-On first launch the exe writes `Gneko_config.json` and `Gneko.log` **next to itself**. Right-click menu, skin switching and CLI flags all behave exactly like the source version.
+On first launch the exe writes `Gneko_config.json`, `Gneko.log` and `Gneko_crash.log` (only filled in on crashes) **next to itself**. Right-click menu, skin switching and CLI flags all behave exactly like the source version.
 
 ## Requirements
 
@@ -213,6 +213,25 @@ While chasing, the system arrow cursor is swapped for oneko's original mouse ico
 
 Hunger is a live stat: it drops `HUNGER_DECAY_PER_MIN` (4 points) per minute. Below `HUNGER_LOW` (30) the cat keeps muttering "hungry...", and below `HUNGER_WEAK` (5) it walks at 60% speed on weak legs. Feed it above `FEED_FULL_LINE` (95) and it refuses with "too full". Hunger and its timestamp are saved in `Gneko_config.json` (`HUNGER` / `HUNGER_TS`), so time spent with the app closed still counts: on restart the elapsed minutes are deducted — leave it for a day and it will greet you already hungry. `FEED_ENABLE` turns the whole thing off.
 
+**Intimacy (new in v2.0.3)**: 0–100, slow to build and very slow to lose. Eating a fish gives +3 (`INTIMACY_PER_FEED`), a purr gives +2 (`INTIMACY_PER_PURR`), catching the red dot +1 (`INTIMACY_PER_CATCH`), catching up to the cursor +0.5 (`INTIMACY_PER_FOLLOW`). Neglect costs `INTIMACY_DECAY_PER_DAY` (5 points) per day, including the time the app was closed — a day away costs 5 points, never the whole bar.
+
+The three unlock tiers change *behaviour only*; no new art, no achievement popups:
+
+| Intimacy | Behaviour |
+| --- | --- |
+| 20 | Clingier: the chance of curling up next to your cursor when it stops rises from a fixed 10% to about 35% |
+| 50 | Watches you: when you switch foreground windows it walks a few steps toward that window and sits (probed every 0.9 s, only while idle or walking, never interrupting a chase or a meal) |
+| 80 | Brings trinkets: now and then (about once a minute) it fetches a little blue bead from the screen edge, drops it next to your cursor with "For you"; the bead fades after 9 s and the next fetch waits 120 s |
+
+The upper part of the right-click menu has a thin "Intimacy 42 / 100" progress bar with a line underneath listing what is unlocked and how far the next tier is. `INTIMACY_ENABLE` turns growth, decay and the menu bar off together.
+
+**Crash guard (new in v2.0.3)**: the only goal is that the cat must never vanish silently.
+
+- Uncaught exceptions on the main thread and on worker threads are written to `Gneko_crash.log` with version, Python version, platform, time and traceback; the file rotates itself once it passes 256 KB.
+- A failing animation frame no longer kills the pet: the error is logged, state is reset to a safe place (stop chasing, drop any fish or bead, back to idle) and the loop continues; only 15 consecutive failures stop the loop, and before that it says "something feels off..." and writes a crash entry. The **right-click menu stays usable**, so you can still quit normally.
+- Exceptions inside Tk callbacks are counted separately and warned about only once, so they can never flood the loop.
+- The startup banner now prints the real version (`v2.0.3`) and matches the version recorded in the crash log, so a bug report maps to a specific build.
+
 ## Configuration
 
 Missing keys in `Gneko_config.json` are filled with defaults; unknown keys are reported and ignored at startup. Common ones:
@@ -235,6 +254,11 @@ Missing keys in `Gneko_config.json` are filled with defaults; unknown keys are r
 | `HUNGER_DECAY_PER_MIN` | `4.0` | Hunger points lost per minute |
 | `FEED_HUNGER_GAIN` | `30.0` | Hunger restored by one fish |
 | `HUNGER_LOW` | `30.0` | Below this it starts complaining |
+| `INTIMACY_ENABLE` | `true` | Master switch for intimacy |
+| `INTIMACY_DECAY_PER_DAY` | `5.0` | Points lost per day of neglect |
+| `INTIMACY_PER_FEED` | `3.0` | Gain per fish eaten |
+| `INTIMACY_TIER_1/2/3` | `20/50/80` | The three unlock tiers |
+| `TRINKET_COOLDOWN_MS` | `120000` | Cooldown after fetching a trinket |
 | `CLICK_THROUGH` | `false` | Click-through mode |
 | `ENABLE_MULTICAT_NET` | `true` | Multi-cat networking (UDP 58231) |
 
