@@ -1,0 +1,7 @@
+{
+  "name": "sit_reminder",
+  "title": "久坐提醒",
+  "version": "1.0.0",
+  "author": "Gneko",
+  "description": "陪你连续坐 45 分钟就劝你起来动一下，喂它一条鱼可以重置计时。"
+}

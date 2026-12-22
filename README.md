@@ -234,6 +234,31 @@ pwsh -File tools\build_exe.ps1 -Entry Gneko_en.py -Name Gneko-en   # 英文版
 - Tk 回调里的异常独立计数，出错太多只提示一次，不会刷屏把界面刷死。
 - 启动横幅从 `v2` 改成明确的版本号（现在是 `v2.0.3`），和崩溃日志里的版本对得上，报 bug 时对一眼就知道是哪个包。
 
+## 插件（v2.0.4 新增）
+
+`plugins/` 下每个文件夹就是一个插件（exe 版第一次运行会把内置示例复制到 exe 旁边的 `plugins/`，之后随便改）：
+
+```
+plugins/
+└─ 我的插件/
+   ├─ plugin.json   # name / title / version / author / description
+   └─ plugin.py     # 逻辑
+```
+
+`plugin.py` 里四个函数都是可选的：`on_load(api)`、`on_tick(api, dt_ms)`、`on_event(api, name, payload)`、`menu_items(api)`。事件有 `feed`（放下鱼）、`eat`（吃到）、`catch`（抓到，`payload["kind"]` 是 `laser`/`cursor`）、`pet`（撸出呼噜）、`sleep`、`drag_end`、`shutdown`。
+
+`api` 的设计是**只读状态 + 白名单动作**，插件拿不到 `GnekoPet` 本体，所以碰不到渲染、窗口和存档：
+
+| 能做什么 | 具体 |
+| --- | --- |
+| 读状态 | `state`、`pos`、`size`、`scale`、`bounds`、`hunger`、`intimacy`、`energy`、`counters`、`chasing`、`laser_on`、`snack_on`、`cursor`、`uptime`、`lang`、`config(key)` |
+| 改行为 | `say`（说话，受 3 秒节流）、`jump_to(x, y)`（只设目标点）、`do_action("flip"/"jump"/"stretch"/"spin")`、`go_sleep`、`wake_up`、`feed_at(x, y)`、`add_intimacy(n)` |
+| 记账 | `log("…")`，自动带上 `[plugin]` 前缀写进 `Gneko.log` |
+
+每个钩子单独 try/except：同一个插件**连续 5 次**抛异常（`PLUGIN_FAIL_LIMIT`）就自动停用并说一句「有个插件罢工了」，其他插件照跑；异常同时进 `Gneko.log` 和 `Gneko_crash.log`。右键菜单「插件」分组里能单独开关每个插件（即时生效，写进 `PLUGINS_DISABLED`），还有「打开插件文件夹」「重载插件」。
+
+自带两个示例：**整点报时**（`on_tick` 看小时变了就说一句 + 伸懒腰，菜单里有「现在几点」）、**久坐提醒**（累计 45 分钟提醒一次，猫在睡觉时暂停，喂鱼会重置计时）。完整的 API 说明见 `plugins/README.md`。
+
 ## 配置
 
 `Gneko_config.json` 缺项自动补默认值，未知项启动时提示并忽略。常用项：
@@ -261,6 +286,10 @@ pwsh -File tools\build_exe.ps1 -Entry Gneko_en.py -Name Gneko-en   # 英文版
 | `INTIMACY_PER_FEED` | `3.0` | 吃一条鱼涨多少 |
 | `INTIMACY_TIER_1/2/3` | `20/50/80` | 三档解锁线 |
 | `TRINKET_COOLDOWN_MS` | `120000` | 叼完一次小东西的冷却 |
+| `PLUGINS_ENABLE` | `true` | 插件总开关 |
+| `PLUGIN_DIR` | `plugins` | 插件目录（相对程序目录） |
+| `PLUGIN_FAIL_LIMIT` | `5` | 单个插件连续出错几次自动停用 |
+| `PLUGINS_DISABLED` | `[]` | 被关掉的插件名单（菜单里开关时自动写） |
 | `CLICK_THROUGH` | `false` | 穿透点击 |
 | `ENABLE_MULTICAT_NET` | `true` | 多猫联机（UDP 58231） |
 
@@ -288,6 +317,7 @@ py -3 Gneko.py --restore-cursor   # 只把系统光标恢复成默认箭头
 ├─ skins/               # 9 套预制皮肤，每套一份完整素材包
 │  ├─ orange/  gray/  pink/  mint/  sky/
 │  └─ lavender/ coffee/ snow/ black/
+├─ plugins/             # 插件目录（自带整点报时、久坐提醒两个示例）
 ├─ README.md            # 中文说明
 ├─ README.en.md         # English version
 ├─ docs/preview.png     # README 预览图

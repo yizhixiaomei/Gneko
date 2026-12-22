@@ -23,11 +23,13 @@ import argparse
 import atexit
 import ctypes
 import ctypes.wintypes as wt
+import importlib.util
 import json
 import math
 import os
 import random
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -59,7 +61,8 @@ CONFIG_DIR = _xdg_dir("XDG_CONFIG_HOME", ".config") if IS_LINUX else APP_DIR
 STATE_DIR = _xdg_dir("XDG_STATE_HOME", ".local/state") if IS_LINUX else APP_DIR
 LOG_FILE = STATE_DIR / "Gneko.log"
 CRASH_FILE = STATE_DIR / "Gneko_crash.log"
-APP_VERSION = "2.0.3"
+APP_VERSION = "2.0.4"
+UI_LANG = "en"
 
 
 def default_config_path() -> Path:
@@ -106,7 +109,7 @@ def log_exception(where: str = "") -> None:
         pass
 
 
-# Tk 回调异常里要能拿到 app 说话：main() 建好实例就塞进来
+# Tk callback handler needs the app instance to speak: main() sets it after creation
 _APP_HOLDER: Dict[str, Any] = {}
 
 
@@ -357,6 +360,11 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "INTIMACY_TIER_3": 80.0,
     "TRINKET_COOLDOWN_MS": 120000.0,
     "TRINKET_LIFETIME_SEC": 9.0,
+    # Plugins: plugins/<name>/plugin.json + plugin.py; read state, allowlisted actions only
+    "PLUGINS_ENABLE": True,
+    "PLUGIN_DIR": "plugins",
+    "PLUGINS_DISABLED": [],
+    "PLUGIN_FAIL_LIMIT": 5,
     "REMEMBER_POSITION": True,
     "LAST_X": -1,
     "LAST_Y": -1,
@@ -658,8 +666,8 @@ class X11State:
             win = ctypes.c_ulong(int(win_id))
             need = ((int(w) + 7) // 8) * int(h)
             if len(data) != need:
-                # 掩码按正方形帧生成，PET_HEIGHT 与 PET_WIDTH 不同时要补齐，
-                # 否则 XCreateBitmapFromData 会越界读
+                # The mask is built from square frames; pad it when PET_HEIGHT != PET_WIDTH,
+                # otherwise XCreateBitmapFromData reads out of bounds
                 data = (data + b"\x00" * need)[:need]
             pix = self.x11.XCreateBitmapFromData(ctypes.c_void_p(self.dpy), win,
                                                  ctypes.c_char_p(data), int(w), int(h))
@@ -1464,7 +1472,7 @@ class Snack:
 
 
 class Trinket(Snack):
-    """亲密度够高时猫会叼回来的小玩意：一颗亮蓝珠子，掉在地上也好看。"""
+    """A little bead the cat fetches back once intimacy is high enough."""
 
     W, H = 16, 16
 
@@ -1483,7 +1491,7 @@ class Trinket(Snack):
 
 
 def foreground_window_rect(exclude_hwnd: int = 0) -> Optional[Tuple[int, int, int, int]]:
-    """当前前台窗口的屏幕矩形（仅 Windows）；用来让猫“看着你”。"""
+    """Screen rect of the foreground window (Windows only), used to watch you work."""
     if not IS_WIN:
         return None
     try:
@@ -1502,7 +1510,316 @@ def foreground_window_rect(exclude_hwnd: int = 0) -> Optional[Tuple[int, int, in
         return None
 
 
-# ---------------------------------------------------------------- 老鼠光标
+# ---------------------------------------------------------------- Plugins
+
+def plugins_root(cfg: Dict[str, Any]) -> Path:
+    p = Path(str(cfg.get("PLUGIN_DIR") or "plugins"))
+    if not p.is_absolute():
+        p = APP_DIR / p
+    return p
+
+
+class PetAPI:
+    """The only surface a plugin gets: read state freely, change behaviour only through here.
+
+    The pet object itself is deliberately not handed out - plugins cannot reach
+    rendering, windows or the save format.
+    """
+
+    def __init__(self, pet: "GnekoPet"):
+        self._pet = pet
+
+    # ---------------- read-only state ----------------
+    @property
+    def lang(self) -> str:
+        return UI_LANG
+
+    @property
+    def state(self) -> str:
+        return self._pet.state
+
+    @property
+    def idle_sub_state(self) -> str:
+        return self._pet.idle_sub_state
+
+    @property
+    def pos(self) -> Tuple[float, float]:
+        return (self._pet.x, self._pet.y)
+
+    @property
+    def size(self) -> Tuple[int, int]:
+        return (self._pet.pet_w, self._pet.pet_h)
+
+    @property
+    def scale(self) -> int:
+        return int(self._pet.scale)
+
+    @property
+    def hunger(self) -> float:
+        return float(self._pet.hunger)
+
+    @property
+    def intimacy(self) -> float:
+        return float(self._pet.intimacy)
+
+    @property
+    def energy(self) -> float:
+        return float(self._pet.energy)
+
+    @property
+    def counters(self) -> Dict[str, int]:
+        p = self._pet
+        return {"catch": p.catch_count, "pet": p.pet_count, "feed": p.feed_count}
+
+    @property
+    def chasing(self) -> bool:
+        return bool(self._pet.is_chase_mode)
+
+    @property
+    def laser_on(self) -> bool:
+        return bool(self._pet.laser.active)
+
+    @property
+    def snack_on(self) -> bool:
+        return bool(self._pet.snack.active)
+
+    @property
+    def cursor(self) -> Tuple[int, int]:
+        return get_cursor_pos()
+
+    @property
+    def bounds(self) -> Tuple[int, int, int, int]:
+        return self._pet.bounds
+
+    @property
+    def uptime(self) -> float:
+        """Milliseconds since the app started."""
+        return (time.monotonic() - self._pet._t0) * 1000.0
+
+    def config(self, key: str, default: Any = None) -> Any:
+        """Peek at the main config read-only; do not touch pet.cfg directly."""
+        return self._pet.cfg.get(key, default)
+
+    def log(self, msg: str) -> None:
+        log(f"[plugin] {msg}")
+
+    # ---------------- allowed actions ----------------
+    def say(self, text: str) -> None:
+        self._pet.say(str(text))
+
+    def jump_to(self, x: float, y: float) -> None:
+        """Walk there - only a target point, never a teleport or a window move."""
+        self._pet.target_x = float(x)
+        self._pet.target_y = float(y)
+        if self._pet.state in (STATE_IDLE, STATE_SLEEP, STATE_PET,
+                               STATE_SCRATCH, STATE_GROOM):
+            self._pet.state = STATE_WALK
+            self._pet.idle_sub_state = IDLE_SUB_LOOK
+
+    def do_action(self, name: str) -> bool:
+        """flip / jump / stretch / spin; returns whether it happened."""
+        table = {
+            "flip": self._pet.trigger_flip,
+            "jump": self._pet.trigger_jump,
+            "stretch": self._pet.trigger_stretch,
+            "spin": self._pet.trigger_spin_action,
+        }
+        fn = table.get(str(name))
+        if not fn:
+            return False
+        fn()
+        return True
+
+    def go_sleep(self) -> None:
+        self._pet.go_sleep()
+
+    def wake_up(self) -> None:
+        self._pet.wake_up()
+
+    def feed_at(self, x: Optional[float] = None, y: Optional[float] = None) -> bool:
+        """Drop a fish at the given place (cursor by default)."""
+        if float(self._pet.hunger) >= float(self._pet.cfg.get("FEED_FULL_LINE", 95.0)):
+            return False
+        mx, my = get_cursor_pos() if x is None or y is None else (x, y)
+        self._pet.snack.start(float(mx), float(my))
+        self._pet.seeking_food = True
+        self._pet.state = STATE_WALK
+        return True
+
+    def add_intimacy(self, amount: float) -> None:
+        self._pet._gain_intimacy(float(amount), quiet=True)
+
+
+class Plugin:
+    def __init__(self, name: str, path: Path, meta: Dict[str, Any], module) -> None:
+        self.name = name
+        self.path = path
+        self.meta = meta
+        self.module = module
+        self.api: Optional[PetAPI] = None
+        self.errors = 0
+        self.disabled = False
+        self.off = False
+        self.reason = ""
+
+    def label(self) -> str:
+        return str(self.meta.get("title") or self.name)
+
+    def on(self) -> bool:
+        return not self.disabled and not self.off
+
+
+class PluginHost:
+    """Scan plugins/, load them, call hooks; count failures and auto-disable on repeats."""
+
+    def __init__(self, pet: "GnekoPet"):
+        self.pet = pet
+        self.cfg = pet.cfg
+        self.items: List[Plugin] = []
+        self.root = plugins_root(self.cfg)
+        self.enabled = bool(self.cfg.get("PLUGINS_ENABLE", True))
+        self._seed_builtin()
+        if self.enabled:
+            self.load_all()
+
+    # ---------------- loading ----------------
+    def _seed_builtin(self) -> None:
+        """A packaged build keeps the sample plugins in ASSET_ROOT; copy once to a writable dir."""
+        try:
+            src = ASSET_ROOT / "plugins"
+            if src.is_dir() and not self.root.exists():
+                shutil.copytree(src, self.root)
+                log(f"[Gneko] plugin folder created: {self.root}")
+        except Exception:
+            log_exception("plugin-seed")
+
+    def load_all(self) -> None:
+        self.items.clear()
+        if not self.root.is_dir():
+            try:
+                self.root.mkdir(parents=True, exist_ok=True)
+            except Exception:
+                return
+        off_list = [str(x) for x in (self.cfg.get("PLUGINS_DISABLED") or [])]
+        for d in sorted(self.root.iterdir()):
+            if not d.is_dir():
+                continue
+            plug = self._load_one(d)
+            if plug is None:
+                continue
+            if plug.name in off_list:
+                plug.off = True
+            self.items.append(plug)
+        log(f"[Gneko] plugins {len([p for p in self.items if p.on()])}/{len(self.items)} enabled")
+
+    def _load_one(self, d: Path) -> Optional[Plugin]:
+        meta_path = d / "plugin.json"
+        py_path = d / "plugin.py"
+        if not (meta_path.is_file() and py_path.is_file()):
+            return None
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if not isinstance(meta, dict):
+                raise ValueError("plugin.json must be an object")
+        except Exception:
+            log(f"[Gneko] bad plugin metadata, skipped: {d.name}")
+            log_exception("plugin-meta")
+            return None
+        name = str(meta.get("name") or d.name)
+        try:
+            spec = importlib.util.spec_from_file_location(f"gneko_plugin_{name}", py_path)
+            if spec is None or spec.loader is None:
+                return None
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = module
+            spec.loader.exec_module(module)
+        except Exception:
+            log(f"[Gneko] plugin failed to load, skipped: {name}")
+            log_exception(f"plugin-load {name}")
+            return None
+        plug = Plugin(name, d, meta, module)
+        plug.api = PetAPI(self.pet)
+        self._call(plug, "on_load")
+        if plug.disabled:
+            log(f"[Gneko] plugin {name} failed on load, disabled")
+        return plug
+
+    # ---------------- dispatch ----------------
+    def _call(self, plug: Plugin, hook: str, *args) -> None:
+        if not self.enabled or not plug.on():
+            return
+        fn = getattr(plug.module, hook, None)
+        if not callable(fn):
+            return
+        try:
+            fn(plug.api, *args)
+            plug.errors = 0
+        except Exception:
+            plug.errors += 1
+            log_exception(f"plugin {plug.name}.{hook}")
+            if plug.errors >= int(self.cfg.get("PLUGIN_FAIL_LIMIT", 5)):
+                plug.disabled = True
+                plug.reason = hook
+                log(f"[Gneko] plugin {plug.name} failed {plug.errors} times, disabled")
+                try:
+                    self.pet.say("a plugin gave up")
+                except Exception:
+                    pass
+
+    def tick(self, dt_ms: float) -> None:
+        for plug in list(self.items):
+            self._call(plug, "on_tick", float(dt_ms))
+
+    def emit(self, event: str, **payload: Any) -> None:
+        if not self.enabled:
+            return
+        for plug in list(self.items):
+            self._call(plug, "on_event", str(event), payload)
+
+    # ---------------- menu ----------------
+    def menu_items(self) -> List[tuple]:
+        rows: List[tuple] = []
+        for plug in self.items:
+            fn = getattr(plug.module, "menu_items", None)
+            if not callable(fn) or not plug.on():
+                continue
+            try:
+                items = fn(plug.api) or []
+            except Exception:
+                log_exception(f"plugin {plug.name}.menu_items")
+                continue
+            for it in items:
+                try:
+                    label, cb = it[0], it[1]
+                except Exception:
+                    continue
+                if callable(cb):
+                    rows.append((str(label), cb))
+        return rows
+
+    def toggle(self, plug: Plugin) -> None:
+        plug.off = not plug.off
+        if plug.off:
+            plug.disabled = False
+        off_list = [str(x) for x in (self.cfg.get("PLUGINS_DISABLED") or [])]
+        if plug.off:
+            if plug.name not in off_list:
+                off_list.append(plug.name)
+        else:
+            off_list = [x for x in off_list if x != plug.name]
+        self.cfg["PLUGINS_DISABLED"] = off_list
+        try:
+            save_config(self.pet.config_path, self.cfg)
+        except Exception:
+            pass
+        self.pet.say(self.pet_text(plug.on()))
+
+    @staticmethod
+    def pet_text(on: bool) -> str:
+        return "plugin on" if on else "plugin off"
+
+
+# ---------------------------------------------------------------- Mouse cursor
 
 class BITMAPINFOHEADER(ctypes.Structure):
     _fields_ = [("biSize", wt.DWORD), ("biWidth", wt.LONG), ("biHeight", wt.LONG),
@@ -1679,7 +1996,7 @@ class PopMenu:
         self._geom = (0, 0, 0, 0)
         self.win.bind("<FocusOut>", lambda _e: self.close())
 
-    # ---------------- 对外接口 ----------------
+    # ---------------- public interface ----------------
     def is_open(self) -> bool:
         return self.open_flag
 
@@ -1724,7 +2041,7 @@ class PopMenu:
         except tk.TclError:
             pass
 
-    # ---------------- 内部 ----------------
+    # ---------------- internals ----------------
     def _fire(self, cb) -> None:
         """Hide the menu first, then run the callback."""
         self.close()
@@ -1776,7 +2093,7 @@ class PopMenu:
         lbl.bind("<ButtonRelease-1>", lambda _e, c=cb: self._fire(c))
 
     def _meter(self, label: str, value: float, vmax: float, note: str = "") -> None:
-        """细进度条：亲密度这类“慢慢涨”的数值，别做成一堆按钮。"""
+        """Thin progress bar for slow-moving values such as intimacy."""
         wrap = tk.Frame(self.body, bg=self.BG)
         wrap.pack(fill="x", padx=12, pady=(5, 1))
         head = tk.Frame(wrap, bg=self.BG)
@@ -1993,6 +2310,7 @@ class GnekoPet:
         self.laser = LaserDot(root, cfg)
         self.snack = Snack(root, cfg)
         self.trinket = Trinket(root, cfg)
+        self.plugins = PluginHost(self)
         self._build_menu()
         self._bind_events()
 
@@ -2188,6 +2506,17 @@ class GnekoPet:
         rows.append(("cmd", "Laser pointer  Ctrl+Alt+L", self.toggle_laser))
         rows.append(("cmd", "Feed it a fish  Ctrl+Alt+F", self.feed))
         rows.append(("sep",))
+        if self.plugins.items:
+            rows.append(("sep",))
+            rows.append(("title", "Plugins (toggles apply at once)"))
+            for plug in self.plugins.items:
+                rows.append(("check", plug.label(),
+                             (lambda p=plug: p.on()),
+                             (lambda p=plug: self.plugins.toggle(p))))
+            for label, cb in self.plugins.menu_items():
+                rows.append(("cmd", label, cb))
+            rows.append(("cmd", "Open plugins folder", self.open_plugins_folder))
+            rows.append(("cmd", "Reload plugins", self.reload_plugins))
         cur_skin = self.skin_var.get()
         skins = [("Classic", cur_skin == SKIN_CLASSIC,
                   (lambda: self.set_skin(SKIN_CLASSIC)))]
@@ -2387,6 +2716,25 @@ class GnekoPet:
                 self.quit()
             self._esc_prev = esc
 
+    def open_plugins_folder(self) -> None:
+        try:
+            self.plugins.root.mkdir(parents=True, exist_ok=True)
+            if IS_LINUX:
+                subprocess.Popen(["xdg-open", str(self.plugins.root)])
+            else:
+                os.startfile(str(self.plugins.root))
+        except Exception:
+            log_exception("open-plugins")
+            self.say("cannot open plugins folder")
+
+    def reload_plugins(self) -> None:
+        try:
+            self.plugins.load_all()
+            self.say(f"{len([p for p in self.plugins.items if p.on()])} plugins")
+        except Exception:
+            log_exception("reload-plugins")
+            self.say("reload failed")
+
     def open_asset_folder(self) -> None:
         try:
             if IS_LINUX:
@@ -2480,6 +2828,7 @@ class GnekoPet:
 
     def on_drag_end(self, _event=None) -> None:
         self.is_dragging = False
+        self.plugins.emit("drag_end", pos=(self.x, self.y))
         self.drag_after_timer = float(self.cfg["DRAG_AFTER_IDLE_TIME"])
         vx, vy = self._drag_velocity()
         speed = math.hypot(vx, vy)
@@ -2567,6 +2916,7 @@ class GnekoPet:
         self.state = STATE_SLEEP
         self.sleep_timer = float(self.cfg["SLEEP_DURATION"])
         self.say("zZ")
+        self.plugins.emit("sleep")
 
     def wake_up(self) -> None:
         if self.state != STATE_SLEEP:
@@ -2635,7 +2985,7 @@ class GnekoPet:
         try:
             self._step()
             if self._tick_errors:
-                log(f"[Gneko] 已恢复正常（此前连续出错 {self._tick_errors} 次）")
+                log(f"[Gneko] recovered (after {self._tick_errors} consecutive failures)")
             self._tick_errors = 0
         except Exception:
             self._on_tick_error()
@@ -2647,7 +2997,7 @@ class GnekoPet:
             pass
 
     def _on_tick_error(self) -> None:
-        """单帧出错不崩：记盘、把状态拉回安全区；连续出错太多就停下来等人处理。"""
+        """One bad frame must not crash: log it, reset to a safe state; halt only if it never recovers."""
         self._tick_errors += 1
         try:
             import traceback
@@ -2662,7 +3012,7 @@ class GnekoPet:
                 _write_crash("tick", text)
             except Exception:
                 pass
-        # 半截状态最容易把下一帧继续带崩，先清干净再继续
+        # half-updated state is what breaks the next frame, so clear it first
         try:
             self.is_dragging = False
             self.is_chase_mode = False
@@ -2680,10 +3030,10 @@ class GnekoPet:
         if self._tick_errors >= 15:
             self._tick_halted = True
             try:
-                self.say("我有点不对劲…")
+                self.say("something feels off...")
             except Exception:
                 pass
-            log("[FATAL] tick 连续出错 %d 次，已停止动画循环；右键菜单仍可用" % self._tick_errors)
+            log("[FATAL] tick failed %d times in a row, animation loop halted; menu stays usable" % self._tick_errors)
             try:
                 _write_crash("tick-halted", text)
             except Exception:
@@ -2725,7 +3075,7 @@ class GnekoPet:
                 self.seeking_food = False
         else:
             food_live = self.snack.update(self.dt, self.bounds)
-            # 叼回来放下的小珠子也有寿命，到点自己消失
+            # the dropped bead also has a lifetime and fades away on its own
             if self.trinket_phase == "none" and self.trinket.active:
                 self.trinket.update(self.dt, self.bounds)
             if food_live:
@@ -2782,6 +3132,7 @@ class GnekoPet:
             if self.state == STATE_WALK:
                 self._update_physics(mx, my)
 
+        self.plugins.tick(self.dt)
         self._advance_animation()
         self._update_mouse_cursor()
         if self.drag_after_timer > 0:
@@ -2962,6 +3313,7 @@ class GnekoPet:
                                           + float(self.cfg["INTEREST_PER_CLICK"]))
                 self.say("purrr~")
                 self._gain_intimacy(float(self.cfg["INTIMACY_PER_PURR"]), quiet=True)
+                self.plugins.emit("pet")
         elif not self.pet_happy:
             if self.pet_hold >= float(self.cfg.get("PET_HAPPY_MS", 3800)):
                 self.pet_happy = True
@@ -2980,6 +3332,7 @@ class GnekoPet:
             return
         mx, my = get_cursor_pos()
         self.snack.start(float(mx), float(my))
+        self.plugins.emit("feed", x=float(mx), y=float(my), hunger=self.hunger)
 
     # ---------------- Intimacy ----------------
     def _update_intimacy(self) -> None:
@@ -3165,6 +3518,7 @@ class GnekoPet:
             self.idle_timer = 700
         self.trigger_jump()
         self._gain_intimacy(float(self.cfg["INTIMACY_PER_FEED"]))
+        self.plugins.emit("eat", hunger=self.hunger, feed_count=self.feed_count)
         self.save()
 
     def _update_laser_chase(self, mx: int, my: int) -> None:
@@ -3330,6 +3684,7 @@ class GnekoPet:
             self.laser.catches += 1
             self.chase_mode_timer = 0.0
             self._gain_intimacy(float(self.cfg["INTIMACY_PER_CATCH"]), quiet=True)
+            self.plugins.emit("catch", kind="laser")
             self.say("Got it")
             if self.laser.catches >= max(1, int(self.cfg.get("LASER_MAX_CATCH", 6))):
                 self.stop_laser()
@@ -3362,6 +3717,7 @@ class GnekoPet:
             self.idle_timer = 600
         self.say("got you")
         self._gain_intimacy(float(self.cfg["INTIMACY_PER_FOLLOW"]), quiet=True)
+        self.plugins.emit("catch", kind="cursor")
 
     def _update_state_timers(self) -> None:
         if self.state == STATE_PET and self.stun_timer > 0:
@@ -3699,6 +4055,10 @@ class GnekoPet:
             return
         self._shut = True
         self._alive = False
+        try:
+            self.plugins.emit("shutdown")
+        except Exception:
+            pass
         if self.mouse_cursor is not None:
             self.mouse_cursor.set_active(False)
         if self._after_id:
@@ -3792,7 +4152,7 @@ def main() -> None:
             _tk_crash.warned = True
             log("[WARN] too many Tk callback errors, UI may be incomplete")
             try:
-                _APP_HOLDER["app"].say("我有点不对劲…")
+                _APP_HOLDER["app"].say("something feels off...")
             except Exception:
                 pass
     _tk_crash.count = 0

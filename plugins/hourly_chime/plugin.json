@@ -1,0 +1,7 @@
+{
+  "name": "hourly_chime",
+  "title": "整点报时",
+  "version": "1.0.0",
+  "author": "Gneko",
+  "description": "每到整点，猫会报一句时间，顺便提醒你喝口水。"
+}

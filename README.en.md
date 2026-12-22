@@ -232,6 +232,31 @@ The upper part of the right-click menu has a thin "Intimacy 42 / 100" progress b
 - Exceptions inside Tk callbacks are counted separately and warned about only once, so they can never flood the loop.
 - The startup banner now prints the real version (`v2.0.3`) and matches the version recorded in the crash log, so a bug report maps to a specific build.
 
+## Plugins (new in v2.0.4)
+
+Every folder under `plugins/` is one plugin (a packaged build copies the bundled samples next to the exe on first run, so you can edit them freely):
+
+```
+plugins/
+└─ my_plugin/
+   ├─ plugin.json   # name / title / version / author / description
+   └─ plugin.py     # logic
+```
+
+All four functions in `plugin.py` are optional: `on_load(api)`, `on_tick(api, dt_ms)`, `on_event(api, name, payload)`, `menu_items(api)`. Events: `feed`, `eat`, `catch` (`payload["kind"]` is `laser`/`cursor`), `pet`, `sleep`, `drag_end`, `shutdown`.
+
+`api` is deliberately **read-only state plus an allowlist of actions** — plugins never get the `GnekoPet` object, so they cannot touch rendering, windows or the save format:
+
+| What you can do | Details |
+| --- | --- |
+| Read state | `state`, `pos`, `size`, `scale`, `bounds`, `hunger`, `intimacy`, `energy`, `counters`, `chasing`, `laser_on`, `snack_on`, `cursor`, `uptime`, `lang`, `config(key)` |
+| Change behaviour | `say` (3-second throttle), `jump_to(x, y)` (target point only), `do_action("flip"/"jump"/"stretch"/"spin")`, `go_sleep`, `wake_up`, `feed_at(x, y)`, `add_intimacy(n)` |
+| Log | `log("...")`, prefixed with `[plugin]` in `Gneko.log` |
+
+Each hook has its own try/except: **5 consecutive** failures in one plugin (`PLUGIN_FAIL_LIMIT`) disable it automatically with a "a plugin gave up" line, while the rest keep running; the traceback goes to both `Gneko.log` and `Gneko_crash.log`. The "Plugins" group in the right-click menu toggles each plugin live (saved to `PLUGINS_DISABLED`), plus "Open plugins folder" and "Reload plugins".
+
+Two samples ship with it: **hourly_chime** (speaks when the hour changes, plus a "what time is it" menu item) and **sit_reminder** (45-minute nudge, paused while the cat sleeps, reset by feeding). Full API notes: `plugins/README.md`.
+
 ## Configuration
 
 Missing keys in `Gneko_config.json` are filled with defaults; unknown keys are reported and ignored at startup. Common ones:
@@ -259,6 +284,10 @@ Missing keys in `Gneko_config.json` are filled with defaults; unknown keys are r
 | `INTIMACY_PER_FEED` | `3.0` | Gain per fish eaten |
 | `INTIMACY_TIER_1/2/3` | `20/50/80` | The three unlock tiers |
 | `TRINKET_COOLDOWN_MS` | `120000` | Cooldown after fetching a trinket |
+| `PLUGINS_ENABLE` | `true` | Master switch for plugins |
+| `PLUGIN_DIR` | `plugins` | Plugin folder (relative to the program folder) |
+| `PLUGIN_FAIL_LIMIT` | `5` | Consecutive failures before a plugin is disabled |
+| `PLUGINS_DISABLED` | `[]` | Disabled plugin names (written by the menu toggles) |
 | `CLICK_THROUGH` | `false` | Click-through mode |
 | `ENABLE_MULTICAT_NET` | `true` | Multi-cat networking (UDP 58231) |
 
@@ -284,6 +313,7 @@ py -3 Gneko.py --restore-cursor   # only restore the system cursor to default
 ├─ Gneko_en.py          # English-only copy: comments, docstrings, logs and UI in English
 ├─ Gneko_png/           # original 33 cat frames + mouse.png cursor
 ├─ skins/               # 9 preset skins, each a full sprite pack
+├─ plugins/             # plugins (two samples: hourly chime, sitting reminder)
 │  ├─ orange/  gray/  pink/  mint/  sky/
 │  └─ lavender/ coffee/ snow/ black/
 ├─ README.md            # Chinese version

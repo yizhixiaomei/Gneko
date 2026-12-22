@@ -33,6 +33,7 @@ py -3 -m PyInstaller --noconfirm --clean --onefile --windowed --name $Name `
     --icon docs\gneko.ico `
     --add-data "Gneko_png;Gneko_png" `
     --add-data "skins;skins" `
+    --add-data "plugins;plugins" `
     --add-data "README.md;." `
     --add-data "README.en.md;." `
     --add-data "LICENSE;." `
