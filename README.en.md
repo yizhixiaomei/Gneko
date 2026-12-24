@@ -251,11 +251,14 @@ All four functions in `plugin.py` are optional: `on_load(api)`, `on_tick(api, dt
 | --- | --- |
 | Read state | `state`, `pos`, `size`, `scale`, `bounds`, `hunger`, `intimacy`, `energy`, `counters`, `chasing`, `laser_on`, `snack_on`, `cursor`, `uptime`, `lang`, `config(key)` |
 | Change behaviour | `say` (3-second throttle), `jump_to(x, y)` (target point only), `do_action("flip"/"jump"/"stretch"/"spin")`, `go_sleep`, `wake_up`, `feed_at(x, y)`, `add_intimacy(n)` |
+| Store its own data | `settings` (`settings.json` inside the plugin folder, read/write, `{}` when absent), `save_settings()` writes it back |
 | Log | `log("...")`, prefixed with `[plugin]` in `Gneko.log` |
 
 Each hook has its own try/except: **5 consecutive** failures in one plugin (`PLUGIN_FAIL_LIMIT`) disable it automatically with a "a plugin gave up" line, while the rest keep running; the traceback goes to both `Gneko.log` and `Gneko_crash.log`. The "Plugins" group in the right-click menu toggles each plugin live (saved to `PLUGINS_DISABLED`), plus "Open plugins folder" and "Reload plugins".
 
-Two samples ship with it: **hourly_chime** (speaks when the hour changes, plus a "what time is it" menu item) and **sit_reminder** (45-minute nudge, paused while the cat sleeps, reset by feeding). Full API notes: `plugins/README.md`.
+There is also a `tier_up` event (new in v2.0.5): fired when intimacy crosses 20/50/80, with `payload = {"tier": "INTIMACY_TIER_1", "value": 21.0}`. Emitting an event from inside an event handler is blocked on the second level, so plugins cannot loop themselves to death.
+
+Two samples ship with it: **hourly_chime** (speaks when the hour changes, plus a "what time is it" menu item) and **sit_reminder** (45-minute nudge, the interval lives in its own `settings.json` and the menu can nudge it by ±15 minutes; paused while the cat sleeps, reset by feeding). Full API notes: `plugins/README.md`.
 
 ## Configuration
 
@@ -289,6 +292,7 @@ Missing keys in `Gneko_config.json` are filled with defaults; unknown keys are r
 | `PLUGIN_FAIL_LIMIT` | `5` | Consecutive failures before a plugin is disabled |
 | `PLUGINS_DISABLED` | `[]` | Disabled plugin names (written by the menu toggles) |
 | `CLICK_THROUGH` | `false` | Click-through mode |
+| `SINGLE_INSTANCE` | `true` | Allow only one cat; a second launch shows a hint and quits |
 | `ENABLE_MULTICAT_NET` | `true` | Multi-cat networking (UDP 58231) |
 
 The full list lives in `DEFAULT_CONFIG` at the top of `Gneko.py`.
@@ -303,6 +307,7 @@ py -3 Gneko.py --list-skins       # list all available skins
 py -3 Gneko.py --selftest 10      # run 10 s then exit (for troubleshooting)
 py -3 Gneko.py -c other.json      # use a different config file
 py -3 Gneko.py --restore-cursor   # only restore the system cursor to default
+py -3 Gneko.py --allow-multi      # ignore the single-instance lock, force a second cat
 ```
 
 ## Project layout

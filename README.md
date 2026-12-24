@@ -23,6 +23,7 @@
 - **甩飞**：拎起来快速一甩，带惯性飞出去、撞屏幕边缘反弹，落地还摔懵一下
 - **多猫联机**：UDP 广播坐标，开两只就会互相追；对方关掉后 2.5s 自动忘掉它
 - **不挡手**：穿透点击模式（`Ctrl+Alt+G` 一键切换）
+- **只跑一只**：单实例锁（v2.0.5），手滑点两次不会叠出两只猫，`--allow-multi` 可绕过
 - **可调教**：40+ 项行为参数写在 `Gneko_config.json`
 - **9 套预制皮肤**：橘猫、银灰、粉猫、薄荷、天空、香芋、咖啡、雪白、墨黑，右键一键换皮
 
@@ -253,11 +254,14 @@ plugins/
 | --- | --- |
 | 读状态 | `state`、`pos`、`size`、`scale`、`bounds`、`hunger`、`intimacy`、`energy`、`counters`、`chasing`、`laser_on`、`snack_on`、`cursor`、`uptime`、`lang`、`config(key)` |
 | 改行为 | `say`（说话，受 3 秒节流）、`jump_to(x, y)`（只设目标点）、`do_action("flip"/"jump"/"stretch"/"spin")`、`go_sleep`、`wake_up`、`feed_at(x, y)`、`add_intimacy(n)` |
+| 存自己的东西 | `settings`（插件目录下的 `settings.json`，读写都行，没有就是 `{}`）、`save_settings()` 写回磁盘 |
 | 记账 | `log("…")`，自动带上 `[plugin]` 前缀写进 `Gneko.log` |
 
 每个钩子单独 try/except：同一个插件**连续 5 次**抛异常（`PLUGIN_FAIL_LIMIT`）就自动停用并说一句「有个插件罢工了」，其他插件照跑；异常同时进 `Gneko.log` 和 `Gneko_crash.log`。右键菜单「插件」分组里能单独开关每个插件（即时生效，写进 `PLUGINS_DISABLED`），还有「打开插件文件夹」「重载插件」。
 
-自带两个示例：**整点报时**（`on_tick` 看小时变了就说一句 + 伸懒腰，菜单里有「现在几点」）、**久坐提醒**（累计 45 分钟提醒一次，猫在睡觉时暂停，喂鱼会重置计时）。完整的 API 说明见 `plugins/README.md`。
+事件里还有一个 `tier_up`（v2.0.5 新增）：亲密度跨过 20/50/80 时发出，`payload = {"tier": "INTIMACY_TIER_1", "value": 21.0}`，可以拿来自定义升级庆祝。插件在事件里再 `emit` 不会无限套娃，第二次会被挡掉。
+
+自带两个示例：**整点报时**（`on_tick` 看小时变了就说一句 + 伸懒腰，菜单里有「现在几点」）、**久坐提醒**（默认 45 分钟提醒一次，时长存在插件自己的 `settings.json` 里，菜单能 ±15 分钟；猫在睡觉时暂停，喂鱼会重置计时）。完整的 API 说明见 `plugins/README.md`。
 
 ## 配置
 
@@ -291,6 +295,7 @@ plugins/
 | `PLUGIN_FAIL_LIMIT` | `5` | 单个插件连续出错几次自动停用 |
 | `PLUGINS_DISABLED` | `[]` | 被关掉的插件名单（菜单里开关时自动写） |
 | `CLICK_THROUGH` | `false` | 穿透点击 |
+| `SINGLE_INSTANCE` | `true` | 只允许跑一只猫（再启动会提示并退出） |
 | `ENABLE_MULTICAT_NET` | `true` | 多猫联机（UDP 58231） |
 
 完整列表见 `Gneko.py` 顶部的 `DEFAULT_CONFIG`。
@@ -305,6 +310,7 @@ py -3 Gneko.py --list-skins       # 列出所有可用皮肤
 py -3 Gneko.py --selftest 10      # 跑 10 秒自动退出（排查用）
 py -3 Gneko.py -c other.json      # 指定配置
 py -3 Gneko.py --restore-cursor   # 只把系统光标恢复成默认箭头
+py -3 Gneko.py --allow-multi      # 无视单实例限制，硬开第二只
 ```
 
 ## 项目结构

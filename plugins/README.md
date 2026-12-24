@@ -41,7 +41,9 @@ def menu_items(api):            # 返回 [("菜单文字", 回调), ...]
     return []
 ```
 
-事件名：`feed`（放下鱼）、`eat`（吃到）、`catch`（抓到，`payload["kind"]` 是 `laser` 或 `cursor`）、`pet`（撸到呼噜）、`sleep`（去睡）、`drag_end`（拖完松手）、`shutdown`（退出前）。
+事件名：`feed`（放下鱼）、`eat`（吃到）、`catch`（抓到，`payload["kind"]` 是 `laser` 或 `cursor`）、`pet`（撸到呼噜）、`sleep`（去睡）、`drag_end`（拖完松手）、`tier_up`（亲密度跨档，v2.0.5，`payload = {"tier": "INTIMACY_TIER_1", "value": 21.0}`）、`shutdown`（退出前）。
+
+在 `on_event` 里再调 `api` 触发事件不会无限套娃：`emit` 有重入保护，第二层会被直接丢掉。
 
 ## api 能给什么
 
@@ -72,6 +74,14 @@ def menu_items(api):            # 返回 [("菜单文字", 回调), ...]
 | `api.add_intimacy(3)` | 加亲密度（会受 `INTIMACY_MAX` 限制） |
 | `api.log("…")` | 写进 `Gneko.log`，前面自动加 `[plugin]` |
 
+**存自己的配置**（v2.0.5）：`api.settings` 是一个 dict，背后是插件文件夹里的 `settings.json`；改完调 `api.save_settings()` 落盘（返回 `True`/`False`）。文件不存在时是空字典，第一次写才创建。
+
+```python
+def on_load(api):
+    api.settings.setdefault("interval_min", 45)
+    api.save_settings()
+```
+
 拿不到 `pet` 本体：插件碰不到 `_render`、窗口句柄、`save()`，这样插件写崩了也炸不到猫身上。
 
 ## 出错会怎样
@@ -81,9 +91,13 @@ def menu_items(api):            # 返回 [("菜单文字", 回调), ...]
 ## 两个自带的例子
 
 - `hourly_chime`（整点报时）：`on_tick` 里看小时变了就说话 + 伸个懒腰，菜单里还有「现在几点」。
-- `sit_reminder`（久坐提醒）：累计 45 分钟提醒一次，猫在睡觉时暂停计时，喂鱼会重置。
+- `sit_reminder`（久坐提醒）：默认 45 分钟提醒一次，间隔存在自己的 `settings.json` 里，菜单能 ±15 分钟；猫在睡觉时暂停计时，喂鱼会重置。
 
 想关掉全部插件：配置里 `PLUGINS_ENABLE: false`。
+
+## 顺便说下单实例（v2.0.5）
+
+主程序默认只允许一只猫：再启动会弹 2.5 秒提示然后自己退出。想同时开多只：加 `--allow-multi`，或把配置里的 `SINGLE_INSTANCE` 改成 `false`。
 
 ---
 
@@ -91,6 +105,6 @@ def menu_items(api):            # 返回 [("菜单文字", 回调), ...]
 
 One folder per plugin under `plugins/` (next to the exe in packaged builds), each with `plugin.json` and `plugin.py`. Hooks: `on_load(api)`, `on_tick(api, dt_ms)`, `on_event(api, name, payload)`, `menu_items(api)`. Events: `feed`, `eat`, `catch` (`payload["kind"]` = `laser`/`cursor`), `pet`, `sleep`, `drag_end`, `shutdown`.
 
-`api` is read-only state plus an allowlist of actions: `say`, `jump_to`, `do_action`, `go_sleep`, `wake_up`, `feed_at`, `add_intimacy`, `log`. The pet object itself is never exposed, so a broken plugin cannot touch rendering, windows or saving. Exceptions are logged, and 5 consecutive failures in one plugin disable it automatically (`PLUGIN_FAIL_LIMIT`).
+`api` is read-only state plus an allowlist of actions: `say`, `jump_to`, `do_action`, `go_sleep`, `wake_up`, `feed_at`, `add_intimacy`, `log`, plus `settings` / `save_settings()` for a plugin-private `settings.json` (new in v2.0.5). There is also a `tier_up` event fired when intimacy crosses 20/50/80, carrying `{"tier": ..., "value": ...}`; emitting from inside an event handler is blocked on the second level. The pet object itself is never exposed, so a broken plugin cannot touch rendering, windows or saving. Exceptions are logged, and 5 consecutive failures in one plugin disable it automatically (`PLUGIN_FAIL_LIMIT`).
 
-Samples: `hourly_chime` (speaks on the hour) and `sit_reminder` (45-minute sitting reminder, reset by feeding the cat).
+Samples: `hourly_chime` (speaks on the hour) and `sit_reminder` (sitting reminder whose interval is stored in its own `settings.json` and adjustable from the menu; reset by feeding the cat).

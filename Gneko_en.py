@@ -61,7 +61,7 @@ CONFIG_DIR = _xdg_dir("XDG_CONFIG_HOME", ".config") if IS_LINUX else APP_DIR
 STATE_DIR = _xdg_dir("XDG_STATE_HOME", ".local/state") if IS_LINUX else APP_DIR
 LOG_FILE = STATE_DIR / "Gneko.log"
 CRASH_FILE = STATE_DIR / "Gneko_crash.log"
-APP_VERSION = "2.0.4"
+APP_VERSION = "2.0.5"
 UI_LANG = "en"
 
 
@@ -369,6 +369,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "LAST_X": -1,
     "LAST_Y": -1,
     "CLICK_THROUGH": False,
+    # single instance: only one cat runs at a time (--allow-multi bypasses it)
+    "SINGLE_INSTANCE": True,
     # Debug
     "DEBUG_MODE": False,
     "SHOW_DEST_MARKER": False,
@@ -1526,8 +1528,10 @@ class PetAPI:
     rendering, windows or the save format.
     """
 
-    def __init__(self, pet: "GnekoPet"):
+    def __init__(self, pet: "GnekoPet", settings_path: Optional[Path] = None):
         self._pet = pet
+        self._settings_path = Path(settings_path) if settings_path else None
+        self._settings: Optional[Dict[str, Any]] = None
 
     # ---------------- read-only state ----------------
     @property
@@ -1602,6 +1606,34 @@ class PetAPI:
 
     def log(self, msg: str) -> None:
         log(f"[plugin] {msg}")
+
+    # ---------------- plugin's own storage ----------------
+    @property
+    def settings(self) -> Dict[str, Any]:
+        """settings.json inside the plugin folder ({} if absent); call save_settings() after editing."""
+        if self._settings is None:
+            data: Dict[str, Any] = {}
+            try:
+                if self._settings_path and self._settings_path.is_file():
+                    raw = json.loads(self._settings_path.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict):
+                        data = raw
+            except Exception:
+                log_exception("plugin-settings")
+            self._settings = data
+        return self._settings
+
+    def save_settings(self) -> bool:
+        try:
+            if not self._settings_path:
+                return False
+            self._settings_path.parent.mkdir(parents=True, exist_ok=True)
+            self._settings_path.write_text(
+                json.dumps(self.settings, ensure_ascii=False, indent=2), encoding="utf-8")
+            return True
+        except Exception:
+            log_exception("plugin-settings-save")
+            return False
 
     # ---------------- allowed actions ----------------
     def say(self, text: str) -> None:
@@ -1678,6 +1710,7 @@ class PluginHost:
         self.items: List[Plugin] = []
         self.root = plugins_root(self.cfg)
         self.enabled = bool(self.cfg.get("PLUGINS_ENABLE", True))
+        self._busy = False          # emit inside emit would loop forever; block it here
         self._seed_builtin()
         if self.enabled:
             self.load_all()
@@ -1738,7 +1771,7 @@ class PluginHost:
             log_exception(f"plugin-load {name}")
             return None
         plug = Plugin(name, d, meta, module)
-        plug.api = PetAPI(self.pet)
+        plug.api = PetAPI(self.pet, plug.path / "settings.json")
         self._call(plug, "on_load")
         if plug.disabled:
             log(f"[Gneko] plugin {name} failed on load, disabled")
@@ -1771,10 +1804,14 @@ class PluginHost:
             self._call(plug, "on_tick", float(dt_ms))
 
     def emit(self, event: str, **payload: Any) -> None:
-        if not self.enabled:
+        if not self.enabled or self._busy:
             return
-        for plug in list(self.items):
-            self._call(plug, "on_event", str(event), payload)
+        self._busy = True
+        try:
+            for plug in list(self.items):
+                self._call(plug, "on_event", str(event), payload)
+        finally:
+            self._busy = False
 
     # ---------------- menu ----------------
     def menu_items(self) -> List[tuple]:
@@ -3354,6 +3391,7 @@ class GnekoPet:
             if before < t <= self.intimacy and not quiet:
                 self.say(msg)
                 log(f"[Gneko] intimacy unlocked {key}: {self.intimacy:.1f}")
+                self.plugins.emit("tier_up", tier=key, value=self.intimacy)
 
     def _sit_chance(self) -> float:
         """The closer you are, the more often it curls up next to the cursor (was fixed 10%)."""
@@ -4097,6 +4135,84 @@ class GnekoPet:
 
 # ---------------------------------------------------------------- Entry point
 
+# ---------------------------------------------------------------- Single instance
+
+_INSTANCE_LOCK: List[Any] = []
+
+
+def acquire_single_instance(name: str = "GnekoPet.v2") -> bool:
+    """Only one cat at a time: two processes would fight over one config and one system cursor.
+
+    True means the lock is ours (or the platform does not support it);
+    False means another instance is already running.
+    """
+    if IS_WIN:
+        try:
+            k32 = ctypes.windll.kernel32
+            handle = k32.CreateMutexW(None, False, name)
+            if not handle:
+                return True
+            if k32.GetLastError() == 183:          # ERROR_ALREADY_EXISTS
+                k32.CloseHandle(handle)
+                return False
+            _INSTANCE_LOCK.append(handle)           # keep the handle, keep the lock
+            return True
+        except Exception:
+            return True
+    if IS_LINUX:
+        try:
+            import fcntl
+            STATE_DIR.mkdir(parents=True, exist_ok=True)
+            fh = open(STATE_DIR / "gneko.lock", "w")
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                fh.close()
+                return False
+            fh.write(str(os.getpid()))
+            fh.flush()
+            _INSTANCE_LOCK.append(fh)
+            return True
+        except Exception:
+            return True
+    return True
+
+
+def warn_already_running() -> None:
+    """Show a 2.5-second hint when a second cat starts, then quit (no modal dialog)."""
+    msg = ("Gneko is already running on the desktop.\n"
+           "To run another one, add --allow-multi "
+           "or set SINGLE_INSTANCE to false in the config.")
+    log("[Gneko] another instance is running, this start-up gives up")
+    try:
+        print(msg)
+    except Exception:
+        pass
+    try:
+        toast = tk.Tk()
+        toast.withdraw()
+        win = tk.Toplevel(toast)
+        win.overrideredirect(True)
+        try:
+            win.attributes("-topmost", True)
+        except Exception:
+            pass
+        bg = "#1c1c22"
+        win.configure(bg=bg)
+        tk.Label(win, text=msg, bg=bg, fg="#e8e3d8", justify="left",
+                 font=("Segoe UI", 10), padx=14, pady=10).pack()
+        win.update_idletasks()
+        w = win.winfo_width()
+        h = win.winfo_height()
+        sx = win.winfo_screenwidth()
+        sy = win.winfo_screenheight()
+        win.geometry(f"{w}x{h}+{max(0, (sx - w) // 2)}+{max(0, (sy - h) // 3)}")
+        toast.after(2500, lambda: (toast.destroy()))
+        toast.mainloop()
+    except Exception:
+        pass
+
+
 def main() -> None:
     ensure_std_streams()
     enable_dpi_awareness()
@@ -4111,6 +4227,8 @@ def main() -> None:
     parser.add_argument("--debug", action="store_true", help="print state logs")
     parser.add_argument("--restore-cursor", action="store_true",
                         help="only restore the default system cursor, then exit")
+    parser.add_argument("--allow-multi", action="store_true",
+                        help="allow several instances at once (single instance by default)")
     args = parser.parse_args()
 
     if args.restore_cursor:
@@ -4128,6 +4246,11 @@ def main() -> None:
         for n in names:
             print(f"  {n:9s}{skin_label(n)}")
         return
+
+    if not args.allow_multi and bool(cfg.get("SINGLE_INSTANCE", True)):
+        if not acquire_single_instance():
+            warn_already_running()
+            return
 
     if args.skin:
         cfg["SKIN"] = args.skin
