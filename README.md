@@ -24,6 +24,8 @@
 - **多猫联机**：UDP 广播坐标，开两只就会互相追；对方关掉后 2.5s 自动忘掉它
 - **不挡手**：穿透点击模式（`Ctrl+Alt+G` 一键切换）
 - **只跑一只**：单实例锁（v2.0.5），手滑点两次不会叠出两只猫，`--allow-multi` 可绕过
+- **知道你走了**：人离开电脑超过 3 分钟它就自己趴下睡，你一动键盘鼠标它醒过来伸懒腰（v2.0.6）
+- **托盘常驻**：右下角托盘图标，左键把它叫到鼠标跟前，右键直接弹同一个菜单；还能一键设开机自启（v2.0.6）
 - **可调教**：40+ 项行为参数写在 `Gneko_config.json`
 - **9 套预制皮肤**：橘猫、银灰、粉猫、薄荷、天空、香芋、咖啡、雪白、墨黑，右键一键换皮
 
@@ -178,6 +180,8 @@ pwsh -File tools\build_exe.ps1 -Entry Gneko_en.py -Name Gneko-en   # 英文版
 | `Ctrl+Alt+G` | 切换穿透点击 |
 | `Ctrl+Alt+L` | 拿起 / 收起激光笔 |
 | `Ctrl+Alt+F` | 喂它一条小鱼干 |
+| 托盘左键 | 把猫叫到鼠标跟前（Windows） |
+| 托盘右键 | 弹出同一个菜单（Windows） |
 | `Esc` | 退出 |
 
 > 穿透点击开着的时候点不到猫本身，先用 `Ctrl+Alt+G` 关掉再右键。
@@ -233,7 +237,15 @@ pwsh -File tools\build_exe.ps1 -Entry Gneko_en.py -Name Gneko-en   # 英文版
 - 主线程、子线程的未捕获异常都进 `Gneko_crash.log`（带版本号、Python 版本、平台、时间和 traceback），日志超 256 KB 自动轮换重写。
 - 动画主循环单帧出错不再直接把整只猫搞没：记盘 → 把状态拉回安全区（停止追捕、放下鱼干/珠子、回到发呆）→ 三秒后继续跑；连续出错 15 次才会停下动画循环，停之前说一句「我有点不对劲…」并写崩溃日志，**右键菜单仍然可用**，能正常退出。
 - Tk 回调里的异常独立计数，出错太多只提示一次，不会刷屏把界面刷死。
-- 启动横幅从 `v2` 改成明确的版本号（现在是 `v2.0.3`），和崩溃日志里的版本对得上，报 bug 时对一眼就知道是哪个包。
+- 启动横幅从 `v2` 改成明确的版本号（现在是 `v2.0.6`），和崩溃日志里的版本对得上，报 bug 时对一眼就知道是哪个包。
+
+**知道你走了（v2.0.6 新增）**：每 0.5–1 秒问一次系统的空闲时间（`GetLastInputInfo`）。键鼠 3 分钟没动（`IDLE_SLEEP_SEC`），猫就自己趴下睡；你一动键盘或鼠标，它立刻醒、伸个懒腰说「你回来啦」。这期间它不会按自己的计时乱跑乱醒，真的像在陪你上班。插件会收到 `away` / `back` 两个事件，`api.idle` 能读到你已经多少秒没动过。Linux 没有这个系统接口，功能自动关闭。
+
+**托盘图标 + 开机自启（v2.0.6 新增）**：右下角托盘里放一个小猫头（`docs/gneko.ico`）。
+
+- 左键单击：把猫叫到鼠标跟前；
+- 右键：弹出和猫身上一模一样的菜单（大小、皮肤、开关、插件全在）；
+- 菜单里的「托盘图标」「开机自启」两个 ✓ 开关即时生效。开机自启只写当前用户的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，不需要管理员，关掉就把那一项删干净。
 
 ## 插件（v2.0.4 新增）
 
@@ -296,6 +308,9 @@ plugins/
 | `PLUGINS_DISABLED` | `[]` | 被关掉的插件名单（菜单里开关时自动写） |
 | `CLICK_THROUGH` | `false` | 穿透点击 |
 | `SINGLE_INSTANCE` | `true` | 只允许跑一只猫（再启动会提示并退出） |
+| `IDLE_AWARE_ENABLE` | `true` | 人走开检测（Windows 空闲时间，Linux 上无效） |
+| `IDLE_SLEEP_SEC` | `180` | 多久没键鼠输入算“走开”，猫就自己睡 |
+| `TRAY_ENABLE` | `true` | 右下角托盘图标（菜单里也能开关） |
 | `ENABLE_MULTICAT_NET` | `true` | 多猫联机（UDP 58231） |
 
 完整列表见 `Gneko.py` 顶部的 `DEFAULT_CONFIG`。
@@ -328,7 +343,7 @@ py -3 Gneko.py --allow-multi      # 无视单实例限制，硬开第二只
 ├─ README.en.md         # English version
 ├─ docs/preview.png     # README 预览图
 ├─ docs/skins_preview.png  # 皮肤对照图
-├─ docs/gneko.ico       # 打包用应用图标（由 awake.png 生成）
+├─ docs/gneko.ico       # 应用图标（由 awake.png 生成，打包 + 托盘都用它）
 ├─ tools/make_preview.py   # 生成预览图
 ├─ tools/make_skins.py     # 从 Gneko_png 生成各套皮肤
 ├─ tools/build_exe.ps1     # 一键打包单文件 exe

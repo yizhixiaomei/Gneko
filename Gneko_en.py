@@ -61,7 +61,7 @@ CONFIG_DIR = _xdg_dir("XDG_CONFIG_HOME", ".config") if IS_LINUX else APP_DIR
 STATE_DIR = _xdg_dir("XDG_STATE_HOME", ".local/state") if IS_LINUX else APP_DIR
 LOG_FILE = STATE_DIR / "Gneko.log"
 CRASH_FILE = STATE_DIR / "Gneko_crash.log"
-APP_VERSION = "2.0.5"
+APP_VERSION = "2.0.6"
 UI_LANG = "en"
 
 
@@ -369,6 +369,11 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "LAST_X": -1,
     "LAST_Y": -1,
     "CLICK_THROUGH": False,
+    # how long without input counts as "away"; past this the cat naps
+    "IDLE_AWARE_ENABLE": True,
+    "IDLE_SLEEP_SEC": 180,
+    # Windows tray icon
+    "TRAY_ENABLE": True,
     # single instance: only one cat runs at a time (--allow-multi bypasses it)
     "SINGLE_INSTANCE": True,
     # Debug
@@ -1492,6 +1497,80 @@ class Trinket(Snack):
             return None
 
 
+# ---------------------------------------------------------------- idle and autostart
+
+def get_idle_seconds() -> Optional[float]:
+    """Seconds since the last keyboard/mouse input; None when unavailable (non-Windows)."""
+    if not IS_WIN:
+        return None
+    try:
+        class LASTINPUTINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wt.UINT), ("dwTime", wt.DWORD)]
+
+        info = LASTINPUTINFO()
+        info.cbSize = ctypes.sizeof(LASTINPUTINFO)
+        if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info)):
+            return None
+        now = ctypes.windll.kernel32.GetTickCount()
+        # both counters are 32-bit and wrap around; use the unsigned difference
+        return ((now - info.dwTime) & 0xFFFFFFFF) / 1000.0
+    except Exception:
+        return None
+
+
+AUTOSTART_NAME = "Gneko"
+AUTOSTART_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def autostart_supported() -> bool:
+    return IS_WIN
+
+
+def _autostart_command() -> str:
+    """Command used at login: the exe once frozen, pythonw + script when run from source."""
+    exe = Path(sys.executable)
+    if getattr(sys, "frozen", False):
+        return f'"{exe}"'
+    runner = exe.with_name("pythonw.exe")
+    if not runner.exists():
+        runner = exe
+    return f'"{runner}" "{Path(__file__).resolve()}"'
+
+
+def autostart_enabled() -> bool:
+    if not IS_WIN:
+        return False
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_KEY) as key:
+            value, _ = winreg.QueryValueEx(key, AUTOSTART_NAME)
+        return bool(str(value).strip())
+    except Exception:
+        return False
+
+
+def set_autostart(on: bool) -> bool:
+    """Create/remove the HKCU Run value; per-user only, no admin needed."""
+    if not IS_WIN:
+        return False
+    try:
+        import winreg
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, AUTOSTART_KEY, 0,
+                                winreg.KEY_SET_VALUE) as key:
+            if on:
+                winreg.SetValueEx(key, AUTOSTART_NAME, 0, winreg.REG_SZ,
+                                  _autostart_command())
+            else:
+                try:
+                    winreg.DeleteValue(key, AUTOSTART_NAME)
+                except FileNotFoundError:
+                    pass
+        return True
+    except Exception as e:
+        log(f"[WARN] failed to change autostart: {e}")
+        return False
+
+
 def foreground_window_rect(exclude_hwnd: int = 0) -> Optional[Tuple[int, int, int, int]]:
     """Screen rect of the foreground window (Windows only), used to watch you work."""
     if not IS_WIN:
@@ -1599,6 +1678,11 @@ class PetAPI:
     def uptime(self) -> float:
         """Milliseconds since the app started."""
         return (time.monotonic() - self._pet._t0) * 1000.0
+
+    @property
+    def idle(self) -> float:
+        """Seconds since the user last touched the keyboard or mouse (0 if unknown)."""
+        return float(getattr(self._pet, "_idle_sec", 0.0))
 
     def config(self, key: str, default: Any = None) -> Any:
         """Peek at the main config read-only; do not touch pet.cfg directly."""
@@ -1994,6 +2078,163 @@ class MouseCursor:
 
 # ---------------------------------------------------------------- Main actor
 
+if IS_WIN:
+    TRAY_PROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wt.HWND, wt.UINT,
+                                   wt.WPARAM, wt.LPARAM)
+
+    class _GUID(ctypes.Structure):
+        _fields_ = [("d", ctypes.c_byte * 16)]
+
+    class NOTIFYICONDATAW(ctypes.Structure):
+        """shell32 tray structure; field order must match the Windows SDK."""
+        _fields_ = [
+            ("cbSize", wt.DWORD),
+            ("hWnd", wt.HWND),
+            ("uID", wt.UINT),
+            ("uFlags", wt.UINT),
+            ("uCallbackMessage", wt.UINT),
+            ("hIcon", wt.HICON),
+            ("szTip", wt.WCHAR * 128),
+            ("dwState", wt.DWORD),
+            ("dwStateMask", wt.DWORD),
+            ("szInfo", wt.WCHAR * 256),
+            ("uVersion", wt.UINT),
+            ("szInfoTitle", wt.WCHAR * 64),
+            ("dwInfoFlags", wt.DWORD),
+            ("guidItem", _GUID),
+            ("hBalloonIcon", wt.HICON),
+        ]
+
+    class WNDCLASSW(ctypes.Structure):
+        _fields_ = [
+            ("style", wt.UINT),
+            ("lpfnWndProc", TRAY_PROC),
+            ("cbClsExtra", ctypes.c_int),
+            ("cbWndExtra", ctypes.c_int),
+            ("hInstance", wt.HINSTANCE),
+            ("hIcon", wt.HICON),
+            ("hCursor", wt.HANDLE),
+            ("hbrBackground", wt.HBRUSH),
+            ("lpszMenuName", wt.LPCWSTR),
+            ("lpszClassName", wt.LPCWSTR),
+        ]
+else:
+    TRAY_PROC = None
+
+
+class TrayIcon:
+    """Windows tray icon: left click calls the cat over, right click opens the same menu.
+
+    No third-party library: shell32.Shell_NotifyIconW with a hidden window whose
+    messages are dispatched by the Tk main loop; the callback hops back onto the
+    UI thread with root.after before doing anything.
+    """
+
+    WM_APP = 0x8000
+    NIM_ADD, NIM_DELETE = 0, 2
+    NIF_MESSAGE, NIF_ICON, NIF_TIP = 0x1, 0x2, 0x4
+    IMAGE_ICON, LR_LOADFROMFILE = 1, 0x10
+    WM_LBUTTONUP, WM_LBUTTONDBLCLK, WM_RBUTTONUP = 0x0202, 0x0203, 0x0205
+
+    def __init__(self, app) -> None:
+        self.app = app
+        self.ok = False
+        self.hwnd = 0
+        self._icon = 0
+        self._nid = None
+        self._proc = None
+        self._cls_name = f"GnekoTray{os.getpid()}"
+        self.msg_id = self.WM_APP + 21
+        self.icon_path = ASSET_ROOT / "docs" / "gneko.ico"
+
+    # -- the callback runs on the UI thread via Tk, so it only forwards
+    def _wnd_proc(self, hwnd, msg, wp, lp):
+        try:
+            if msg == self.msg_id:
+                self._on_msg(int(lp))
+        except Exception:
+            pass
+        return ctypes.windll.user32.DefWindowProcW(hwnd, msg, wp, lp)
+
+    def _on_msg(self, lp: int) -> None:
+        if lp == self.WM_RBUTTONUP:
+            self._ui(self.app.open_menu_at_cursor)
+        elif lp in (self.WM_LBUTTONUP, self.WM_LBUTTONDBLCLK):
+            self._ui(self.app.on_tray_left_click)
+
+    def _ui(self, fn) -> None:
+        try:
+            self.app.root.after(0, fn)
+        except Exception:
+            pass
+
+    def start(self) -> bool:
+        if not IS_WIN:
+            return False
+        if not self.icon_path.is_file():
+            log(f"[WARN] tray icon file missing: {self.icon_path}")
+            return False
+        try:
+            u = ctypes.windll.user32
+            s = ctypes.windll.shell32
+            u.DefWindowProcW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+            u.DefWindowProcW.restype = ctypes.c_ssize_t
+            self._proc = TRAY_PROC(self._wnd_proc)     # keep it alive or the callback dies
+            hinst = ctypes.windll.kernel32.GetModuleHandleW(None)
+            wc = WNDCLASSW()
+            wc.lpfnWndProc = self._proc
+            wc.hInstance = hinst
+            wc.lpszClassName = self._cls_name
+            u.RegisterClassW(ctypes.byref(wc))         # may already exist; ignore failure
+            self.hwnd = u.CreateWindowExW(0, self._cls_name, "GnekoTray", 0,
+                                          0, 0, 0, 0, None, None, hinst, None)
+            if not self.hwnd:
+                log("[WARN] could not create the tray helper window")
+                return False
+            self._icon = u.LoadImageW(None, str(self.icon_path), self.IMAGE_ICON,
+                                      16, 16, self.LR_LOADFROMFILE)
+            nid = NOTIFYICONDATAW()
+            nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
+            nid.hWnd = self.hwnd
+            nid.uID = 1
+            nid.uFlags = self.NIF_MESSAGE | self.NIF_ICON | self.NIF_TIP
+            nid.uCallbackMessage = self.msg_id
+            nid.hIcon = self._icon
+            nid.szTip = self.app.tray_tip()
+            self._nid = nid
+            if not s.Shell_NotifyIconW(self.NIM_ADD, ctypes.byref(nid)):
+                log("[WARN] Shell_NotifyIcon failed (is explorer running?)")
+                return False
+            self.ok = True
+            log("[Gneko] tray icon ready")
+            return True
+        except Exception as e:
+            log(f"[WARN] tray setup failed: {e}")
+            return False
+
+    def stop(self) -> None:
+        try:
+            if self._nid is not None:
+                ctypes.windll.shell32.Shell_NotifyIconW(self.NIM_DELETE,
+                                                        ctypes.byref(self._nid))
+        except Exception:
+            pass
+        try:
+            if self._icon:
+                ctypes.windll.user32.DestroyIcon(self._icon)
+        except Exception:
+            pass
+        try:
+            if self.hwnd:
+                ctypes.windll.user32.DestroyWindow(self.hwnd)
+        except Exception:
+            pass
+        self._nid = None
+        self._icon = 0
+        self.hwnd = 0
+        self.ok = False
+
+
 class PopMenu:
     """A hand-drawn popup menu.
 
@@ -2169,7 +2410,8 @@ class PopMenu:
 
 
 class GnekoPet:
-    def __init__(self, root: tk.Tk, cfg: Dict[str, Any], config_path: Path):
+    def __init__(self, root: tk.Tk, cfg: Dict[str, Any], config_path: Path,
+                 tray: bool = True):
         self.cfg = cfg
         self.root = root
         self.config_path = config_path
@@ -2333,6 +2575,13 @@ class GnekoPet:
         self._esc_prev = False
         self.click_through = bool(cfg.get("CLICK_THROUGH", False))
 
+        # tray + away detection
+        self.tray: Optional[TrayIcon] = None
+        self._tray_wanted = bool(tray)
+        self._idle_probe = 0.0
+        self._idle_sec = 0.0
+        self._away = False
+
         # petting: hold the mouse still on the cat and it starts purring
         self.purring = False
         self.pet_hold = 0.0
@@ -2350,6 +2599,9 @@ class GnekoPet:
         self.plugins = PluginHost(self)
         self._build_menu()
         self._bind_events()
+
+        if self._tray_wanted:
+            self._ensure_tray()
 
         self._last_tick = time.perf_counter()
         self._last_err_log = 0.0
@@ -2528,6 +2780,9 @@ class GnekoPet:
             (mark(self.mouse_var.get()) + "Mouse cursor", self.mouse_var.get(),
              lambda: flip(self.mouse_var, self._toggle_mouse_cursor)),
         ], 2))
+        rows.append(("check", "Tray icon", self.tray_running, self.toggle_tray))
+        if autostart_supported():
+            rows.append(("check", "Start with Windows", autostart_enabled, self.toggle_autostart))
         rows.append(("sep",))
         rows.append(("meter", "Intimacy", float(self.intimacy),
                       float(self.cfg["INTIMACY_MAX"]), self._intimacy_note()))
@@ -2752,6 +3007,58 @@ class GnekoPet:
             if esc and not self._esc_prev:
                 self.quit()
             self._esc_prev = esc
+
+    # ---------------- tray icon / autostart ----------------
+    def tray_tip(self) -> str:
+        return f"Gneko desktop pet v{APP_VERSION}"
+
+    def tray_running(self) -> bool:
+        return bool(self.tray is not None and self.tray.ok)
+
+    def open_menu_at_cursor(self) -> None:
+        """Tray right click: pop the same menu the cat itself opens."""
+        if not self._alive:
+            return
+        mx, my = get_cursor_pos()
+        try:
+            self.popmenu.show(mx, my, self._menu_rows())
+        except tk.TclError:
+            pass
+
+    def on_tray_left_click(self) -> None:
+        """Tray left click: call the cat over to the cursor."""
+        if not self._alive:
+            return
+        self.jump_to_cursor()
+
+    def _ensure_tray(self, force: bool = False) -> None:
+        if not IS_WIN or not self.cfg.get("TRAY_ENABLE", True):
+            return
+        if self.tray is not None and self.tray.ok and not force:
+            return
+        if self.tray is not None:
+            self.tray.stop()
+            self.tray = None
+        tray = TrayIcon(self)
+        self.tray = tray if tray.start() else None
+
+    def toggle_tray(self) -> None:
+        on = not self.tray_running()
+        self.cfg["TRAY_ENABLE"] = on
+        if on:
+            self._ensure_tray(force=True)
+        elif self.tray is not None:
+            self.tray.stop()
+            self.tray = None
+        self.say("Tray icon on" if on else "Tray icon off")
+        self.save()
+
+    def toggle_autostart(self) -> None:
+        want = not autostart_enabled()
+        if not set_autostart(want):
+            self.say("Cannot change autostart")
+            return
+        self.say("See you at login" if want else "Autostart off")
 
     def open_plugins_folder(self) -> None:
         try:
@@ -3100,6 +3407,7 @@ class GnekoPet:
 
         self._update_hunger()
         self._update_intimacy()
+        self._update_away()
 
         mx, my = get_cursor_pos()
         laser_live = self.laser.update(self.dt, self.bounds, (mx, my))
@@ -3796,6 +4104,42 @@ class GnekoPet:
                 if not self.is_chase_mode:
                     self._pick_dest()
 
+    def _update_away(self) -> None:
+        """When you step away the cat naps; when you come back it wakes and stretches."""
+        if not IS_WIN or not self.cfg.get("IDLE_AWARE_ENABLE", True):
+            return
+        self._idle_probe += self.dt
+        if self._idle_probe < 1000.0:
+            return
+        self._idle_probe = 0.0
+        sec = get_idle_seconds()
+        if sec is None:
+            return
+        self._idle_sec = sec
+        away = sec >= float(self.cfg["IDLE_SLEEP_SEC"])
+        if away and not self._away:
+            self._away = True
+            log(f"[Gneko] no input for {sec:.0f}s, the cat goes to sleep")
+            self.plugins.emit("away")
+        elif not away and self._away:
+            self._away = False
+            log("[Gneko] user is back, waking the cat")
+            self.plugins.emit("back")
+            if self.state == STATE_SLEEP:
+                self.state = STATE_IDLE
+                self.idle_sub_state = IDLE_SUB_LOOK
+                self.idle_timer = float(self.cfg["SLEEP_SCARE_IDLE_TIME"])
+                self.idle_static_timer = 0.0
+                self.say("You are back")
+                self.trigger_stretch()
+            return
+        # still away: it may have woken up on its own timers, tuck it back in
+        if self._away and self.state in (STATE_IDLE, STATE_GROOM, STATE_WALK):
+            if self.bank.sleep:
+                self.is_chase_mode = False
+                self.state = STATE_SLEEP
+                self.sleep_timer = float(self.cfg["SLEEP_DURATION"]) * 4
+
     def _tick_idle(self) -> None:
         # while idling, alternate between awake / mati and occasionally mati3
         if self.idle_sub_state in (IDLE_SUB_STATIC, IDLE_SUB_LOOK):
@@ -4112,6 +4456,12 @@ class GnekoPet:
         log("[Gneko] exiting")
         if self.net:
             self.net.close()
+        if self.tray is not None:
+            try:
+                self.tray.stop()
+            except Exception:
+                pass
+            self.tray = None
         self.bubble.destroy()
         self.laser.destroy()
         self.popmenu.destroy()
@@ -4281,7 +4631,7 @@ def main() -> None:
     _tk_crash.count = 0
     _tk_crash.warned = False
     root.report_callback_exception = _tk_crash
-    app = GnekoPet(root, cfg, config_path)
+    app = GnekoPet(root, cfg, config_path, tray=not args.selftest)
     _APP_HOLDER["app"] = app
     log(f"[Gneko] started: {app.scale}x {app.pet_w}x{app.pet_h} transparent={app.transparent_ok} "
         f"frames={app.bank.count} pos=({app.x:.0f},{app.y:.0f})")
@@ -4304,3 +4654,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+

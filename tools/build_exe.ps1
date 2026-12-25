@@ -36,6 +36,7 @@ py -3 -m PyInstaller --noconfirm --clean --onefile --windowed --name $Name `
     --add-data "plugins;plugins" `
     --add-data "README.md;." `
     --add-data "README.en.md;." `
+    --add-data "docs\gneko.ico;docs" `
     --add-data "LICENSE;." `
     --add-data "requirements.txt;." `
     --exclude-module numpy --exclude-module pytest `

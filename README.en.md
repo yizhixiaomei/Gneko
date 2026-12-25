@@ -177,6 +177,8 @@ Two details in the packaging logic must survive any refactor:
 | `Ctrl+Alt+G` | Toggle click-through |
 | `Ctrl+Alt+L` | Take out / put away the laser pointer |
 | `Ctrl+Alt+F` | Feed it a fish |
+| Tray left click | Calls the cat over to the cursor (Windows) |
+| Tray right click | Opens the same menu (Windows) |
 | `Esc` | Quit |
 
 > While click-through is on you can't click the cat itself — press `Ctrl+Alt+G` first, then right-click.
@@ -230,7 +232,15 @@ The upper part of the right-click menu has a thin "Intimacy 42 / 100" progress b
 - Uncaught exceptions on the main thread and on worker threads are written to `Gneko_crash.log` with version, Python version, platform, time and traceback; the file rotates itself once it passes 256 KB.
 - A failing animation frame no longer kills the pet: the error is logged, state is reset to a safe place (stop chasing, drop any fish or bead, back to idle) and the loop continues; only 15 consecutive failures stop the loop, and before that it says "something feels off..." and writes a crash entry. The **right-click menu stays usable**, so you can still quit normally.
 - Exceptions inside Tk callbacks are counted separately and warned about only once, so they can never flood the loop.
-- The startup banner now prints the real version (`v2.0.3`) and matches the version recorded in the crash log, so a bug report maps to a specific build.
+- The startup banner now prints the real version (`v2.0.6`) and matches the version recorded in the crash log, so a bug report maps to a specific build.
+
+**It knows when you leave (new in v2.0.6)**: every half second it asks the system for the idle time (`GetLastInputInfo`). After 3 minutes without keyboard or mouse input (`IDLE_SLEEP_SEC`) the cat curls up and sleeps; the moment you touch anything it wakes, stretches and says "You are back". Its own timers don't wake it while you're away, so it really behaves like it is keeping you company. Plugins get `away` / `back` events, and `api.idle` tells them how many seconds you have been away. Linux has no such system call, so the feature disables itself there.
+
+**Tray icon and autostart (new in v2.0.6)**: a small cat head (`docs/gneko.ico`) sits in the notification area.
+
+- Left click brings the cat to the cursor;
+- Right click opens exactly the same menu the cat does (size, skins, toggles, plugins);
+- The "Tray icon" and "Start with Windows" toggles in that menu apply immediately. Autostart only writes the per-user `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value — no administrator rights — and turning it off deletes it cleanly.
 
 ## Plugins (new in v2.0.4)
 
@@ -293,6 +303,9 @@ Missing keys in `Gneko_config.json` are filled with defaults; unknown keys are r
 | `PLUGINS_DISABLED` | `[]` | Disabled plugin names (written by the menu toggles) |
 | `CLICK_THROUGH` | `false` | Click-through mode |
 | `SINGLE_INSTANCE` | `true` | Allow only one cat; a second launch shows a hint and quits |
+| `IDLE_AWARE_ENABLE` | `true` | Away detection (Windows idle time; no effect on Linux) |
+| `IDLE_SLEEP_SEC` | `180` | Seconds without input before the cat naps |
+| `TRAY_ENABLE` | `true` | Tray icon in the notification area (also toggleable in the menu) |
 | `ENABLE_MULTICAT_NET` | `true` | Multi-cat networking (UDP 58231) |
 
 The full list lives in `DEFAULT_CONFIG` at the top of `Gneko.py`.
