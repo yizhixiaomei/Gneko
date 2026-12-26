@@ -26,7 +26,8 @@
 - **只跑一只**：单实例锁（v2.0.5），手滑点两次不会叠出两只猫，`--allow-multi` 可绕过
 - **知道你走了**：人离开电脑超过 3 分钟它就自己趴下睡，你一动键盘鼠标它醒过来伸懒腰（v2.0.6）
 - **托盘常驻**：右下角托盘图标，左键把它叫到鼠标跟前，右键直接弹同一个菜单；还能一键设开机自启（v2.0.6）
-- **可调教**：40+ 项行为参数写在 `Gneko_config.json`
+- **爬窗口**：偶尔爬到你正在用的窗口标题栏上蹲一会儿，窗口一动它跟着挪，窗口切走或蹲够了就掉下来摔懵（v2.0.7）
+- **可调教**：50+ 项行为参数写在 `Gneko_config.json`
 - **9 套预制皮肤**：橘猫、银灰、粉猫、薄荷、天空、香芋、咖啡、雪白、墨黑，右键一键换皮
 
 ## 皮肤
@@ -247,6 +248,14 @@ pwsh -File tools\build_exe.ps1 -Entry Gneko_en.py -Name Gneko-en   # 英文版
 - 右键：弹出和猫身上一模一样的菜单（大小、皮肤、开关、插件全在）；
 - 菜单里的「托盘图标」「开机自启」两个 ✓ 开关即时生效。开机自启只写当前用户的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，不需要管理员，关掉就把那一项删干净。
 
+**爬窗口（v2.0.7 新增）**：它闲下来时会打量你前台那个窗口——够宽够高、标题栏在屏幕上看得到，就有 12% 的概率决定爬上去（`WINDOW_PERCH_CHANCE`）。
+
+- 爬的过程是「先走到窗口左下角，再贴着标题栏往上爬」，速度是按正常走路的 1.4 倍（`WINDOW_PERCH_SPEED_MULT`），所以你会看到它真的一步步往上挪；
+- 到了标题栏就蹲下，一蹲 4–11 秒（`WINDOW_PERCH_SIT_MIN_MS` / `MAX_MS`），期间会小幅度左右挪位置，像在找个舒服的地方；
+- 窗口移动它就跟着挪，窗口切到前台（你 Alt+Tab 换走了）或者它蹲够了，就**带重力掉下来**（`WINDOW_PERCH_GRAVITY`），落地摔懵一下再爬起来；
+- 爬完有 25 秒冷却（`WINDOW_PERCH_COOLDOWN_MS`），不会一直爬；右键菜单里有「爬窗口」开关，不喜欢直接关掉；
+- 贴着屏幕上沿的全屏/最大化窗口不爬（标题栏在屏幕外面，爬上去看不见猫）。插件会收到 `perch` 事件。
+
 ## 插件（v2.0.4 新增）
 
 `plugins/` 下每个文件夹就是一个插件（exe 版第一次运行会把内置示例复制到 exe 旁边的 `plugins/`，之后随便改）：
@@ -311,6 +320,12 @@ plugins/
 | `IDLE_AWARE_ENABLE` | `true` | 人走开检测（Windows 空闲时间，Linux 上无效） |
 | `IDLE_SLEEP_SEC` | `180` | 多久没键鼠输入算“走开”，猫就自己睡 |
 | `TRAY_ENABLE` | `true` | 右下角托盘图标（菜单里也能开关） |
+| `WINDOW_PERCH_ENABLE` | `true` | 爬窗口总开关（菜单里也能开关） |
+| `WINDOW_PERCH_CHANCE` | `0.12` | 每次发呆时决定去爬的概率 |
+| `WINDOW_PERCH_SPEED_MULT` | `1.4` | 爬窗口时的速度倍率 |
+| `WINDOW_PERCH_SIT_MIN_MS` / `MAX_MS` | `4000` / `11000` | 蹲在标题栏上待多久 |
+| `WINDOW_PERCH_COOLDOWN_MS` | `25000` | 爬完一次的冷却 |
+| `WINDOW_PERCH_GRAVITY` | `1600.0` | 掉下来时的重力加速度 |
 | `ENABLE_MULTICAT_NET` | `true` | 多猫联机（UDP 58231） |
 
 完整列表见 `Gneko.py` 顶部的 `DEFAULT_CONFIG`。

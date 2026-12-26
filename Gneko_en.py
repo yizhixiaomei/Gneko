@@ -61,7 +61,7 @@ CONFIG_DIR = _xdg_dir("XDG_CONFIG_HOME", ".config") if IS_LINUX else APP_DIR
 STATE_DIR = _xdg_dir("XDG_STATE_HOME", ".local/state") if IS_LINUX else APP_DIR
 LOG_FILE = STATE_DIR / "Gneko.log"
 CRASH_FILE = STATE_DIR / "Gneko_crash.log"
-APP_VERSION = "2.0.6"
+APP_VERSION = "2.0.7"
 UI_LANG = "en"
 
 
@@ -374,6 +374,14 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "IDLE_SLEEP_SEC": 180,
     # Windows tray icon
     "TRAY_ENABLE": True,
+    # climbing: now and then it perches on the foreground window title bar
+    "WINDOW_PERCH_ENABLE": True,
+    "WINDOW_PERCH_CHANCE": 0.12,
+    "WINDOW_PERCH_SPEED_MULT": 1.4,
+    "WINDOW_PERCH_SIT_MIN_MS": 4000,
+    "WINDOW_PERCH_SIT_MAX_MS": 11000,
+    "WINDOW_PERCH_COOLDOWN_MS": 25000,
+    "WINDOW_PERCH_GRAVITY": 1600.0,
     # single instance: only one cat runs at a time (--allow-multi bypasses it)
     "SINGLE_INSTANCE": True,
     # Debug
@@ -397,6 +405,8 @@ STATE_FLIP = "flip"
 STATE_JUMP = "jump"
 STATE_STRETCH = "stretch"
 STATE_DIZZY = "dizzy"
+STATE_PERCH = "perch"                 # sitting on a window title bar
+STATE_PERCH_FALL = "perch_fall"       # dropping off that title bar
 
 IDLE_SUB_STATIC = "idle_static"
 IDLE_SUB_LOOK = "idle_look"
@@ -1571,6 +1581,33 @@ def set_autostart(on: bool) -> bool:
         return False
 
 
+def foreground_hwnd() -> int:
+    """Handle of the current foreground window (Windows only), 0 if unavailable."""
+    if not IS_WIN:
+        return 0
+    try:
+        return int(ctypes.windll.user32.GetForegroundWindow() or 0)
+    except Exception:
+        return 0
+
+
+def window_rect(hwnd: int) -> Optional[Tuple[int, int, int, int]]:
+    """Screen rectangle of a window; None when it is gone, minimised or hidden."""
+    if not IS_WIN or not hwnd:
+        return None
+    try:
+        from ctypes import wintypes
+        u = ctypes.windll.user32
+        if not u.IsWindow(hwnd) or u.IsIconic(hwnd) or not u.IsWindowVisible(hwnd):
+            return None
+        rect = wintypes.RECT()
+        if not u.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return None
+        return (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom))
+    except Exception:
+        return None
+
+
 def foreground_window_rect(exclude_hwnd: int = 0) -> Optional[Tuple[int, int, int, int]]:
     """Screen rect of the foreground window (Windows only), used to watch you work."""
     if not IS_WIN:
@@ -2582,6 +2619,16 @@ class GnekoPet:
         self._idle_sec = 0.0
         self._away = False
 
+        # window perching
+        self.perch_hwnd = 0
+        self.perch_rect: Optional[Tuple[int, int, int, int]] = None
+        self.perch_sitting = False
+        self.perch_timer = 0.0
+        self.perch_probe = 0.0
+        self.perch_cd = 0.0
+        self.perch_shuffle = 0.0
+        self.fall_vy = 0.0
+
         # petting: hold the mouse still on the cat and it starts purring
         self.purring = False
         self.pet_hold = 0.0
@@ -2780,6 +2827,7 @@ class GnekoPet:
             (mark(self.mouse_var.get()) + "Mouse cursor", self.mouse_var.get(),
              lambda: flip(self.mouse_var, self._toggle_mouse_cursor)),
         ], 2))
+        rows.append(("check", "Climb windows", self.perch_enabled, self.toggle_perch))
         rows.append(("check", "Tray icon", self.tray_running, self.toggle_tray))
         if autostart_supported():
             rows.append(("check", "Start with Windows", autostart_enabled, self.toggle_autostart))
@@ -3362,6 +3410,7 @@ class GnekoPet:
             self.is_chase_mode = False
             self.seeking_food = False
             self.trinket_phase = "none"
+            self.perch_sitting = False
             self.carrying = False
             self.target_x = self.x
             self.target_y = self.y
@@ -3404,6 +3453,8 @@ class GnekoPet:
 
         if self.spin_cooldown > 0:
             self.spin_cooldown = max(0.0, self.spin_cooldown - self.dt)
+        if self.perch_cd > 0:
+            self.perch_cd = max(0.0, self.perch_cd - self.dt)
 
         self._update_hunger()
         self._update_intimacy()
@@ -3468,6 +3519,7 @@ class GnekoPet:
                 self._update_trinket_carry(mx, my)
             else:
                 self._update_pet()
+                self._update_perch(mx, my)
                 self._update_avoid(mx, my)
                 self._maybe_fetch_trinket()
                 self._watch_foreground()
@@ -3552,6 +3604,7 @@ class GnekoPet:
 
     def _cancel_actions(self) -> None:
         """Clean up an action when it gets interrupted, so the window is never left floating."""
+        self.perch_sitting = False
         if self.state in ACTION_STATES:
             self.state = STATE_IDLE
             self.idle_sub_state = IDLE_SUB_STATIC
@@ -3963,7 +4016,8 @@ class GnekoPet:
     def _check_mouse_nearby(self, mx: int, my: int) -> None:
         if self.state in (STATE_SLEEP, STATE_PET, STATE_SCRATCH, STATE_AVOID,
                           STATE_SIT_ON_CURSOR, STATE_SIT_APPROACH, STATE_SPIN_ACTION,
-                          STATE_PLAY, STATE_FLUNG) or self.is_dragging:
+                          STATE_PLAY, STATE_FLUNG, STATE_PERCH,
+                          STATE_PERCH_FALL) or self.is_dragging:
             self.is_chase_mode = False
             return
         if not self.cfg["MULTICAT_CHASE_ENABLE"]:
@@ -4121,6 +4175,8 @@ class GnekoPet:
             self._away = True
             log(f"[Gneko] no input for {sec:.0f}s, the cat goes to sleep")
             self.plugins.emit("away")
+            if self.state == STATE_PERCH:
+                self._perch_leave()
         elif not away and self._away:
             self._away = False
             log("[Gneko] user is back, waking the cat")
@@ -4174,6 +4230,8 @@ class GnekoPet:
             return
         if self._try_random_action():
             return
+        if self._maybe_perch():
+            return
 
         mx, my = get_cursor_pos()
         dist = math.hypot(mx - self.x, my - self.y)
@@ -4186,6 +4244,141 @@ class GnekoPet:
         self._pick_dest()
         if random.random() < float(self.cfg["IDLE_START_WALK_CHANCE"]):
             self.state = STATE_WALK
+
+    def perch_enabled(self) -> bool:
+        return bool(self.cfg.get("WINDOW_PERCH_ENABLE", True))
+
+    def toggle_perch(self) -> None:
+        on = not self.perch_enabled()
+        self.cfg["WINDOW_PERCH_ENABLE"] = on
+        if not on and self.state in (STATE_PERCH, STATE_PERCH_FALL):
+            self._perch_leave()
+        self.say("Climbing windows" if on else "No window climbing")
+        self.save()
+
+    def _perch_candidate(self):
+        """Pick a window to stand on: the foreground one, big enough, not hugging the screen edge."""
+        if not IS_WIN:
+            return 0, None
+        hwnd = foreground_hwnd()
+        if not hwnd or hwnd == int(getattr(self, "hwnd", 0) or 0):
+            return 0, None
+        rect = window_rect(hwnd)
+        if not rect:
+            return 0, None
+        x0, y0, x1, y1 = rect
+        bx0, by0, bx1, by1 = self.bounds
+        if x1 - x0 < self.pet_w * 2 or y1 - y0 < 120:
+            return 0, None
+        # the title bar is the strip the cat stands on; skip it if there is no room above
+        if y0 <= by0 + 4 or y0 >= by1 - self.pet_h * 2:
+            return 0, None
+        return hwnd, rect
+
+    def _maybe_perch(self) -> bool:
+        """Sometimes climb onto the window you are working in; True means it took over this beat."""
+        if not self.perch_enabled() or not IS_WIN or self.perch_cd > 0:
+            return False
+        if random.random() >= float(self.cfg["WINDOW_PERCH_CHANCE"]):
+            return False
+        if self.is_dragging or self.is_chase_mode or self.laser.active or self.snack.active:
+            return False
+        hwnd, rect = self._perch_candidate()
+        if not rect:
+            self.perch_cd = 6000.0          # nothing to climb on: try again later
+            return False
+        x0, y0, x1, y1 = rect
+        tx = max(float(x0) + 4, min(float(x1 - self.pet_w - 4), self.x))
+        ty = max(float(self.bounds[1]), float(y0) - self.pet_h)
+        self.perch_hwnd = hwnd
+        self.perch_rect = rect
+        self.perch_sitting = False
+        self.perch_timer = 0.0
+        self.perch_probe = 0.0
+        self.perch_shuffle = 0.0
+        self.target_x, self.target_y = tx, ty
+        self.state = STATE_PERCH
+        return True
+
+    def _perch_arrive(self) -> None:
+        self.perch_sitting = True
+        self.perch_timer = random.randint(int(self.cfg["WINDOW_PERCH_SIT_MIN_MS"]),
+                                          int(self.cfg["WINDOW_PERCH_SIT_MAX_MS"]))
+        self.perch_shuffle = float(random.randint(1200, 3200))
+        self.x, self.y = self.target_x, self.target_y
+        self.say("Up here")
+        self.plugins.emit("perch", hwnd=int(self.perch_hwnd or 0))
+
+    def _perch_leave(self) -> None:
+        """Step off the bar: fall down with gravity, land with a bump."""
+        self.perch_sitting = False
+        self.perch_hwnd = 0
+        self.perch_rect = None
+        self.perch_cd = float(self.cfg["WINDOW_PERCH_COOLDOWN_MS"])
+        self.fall_vy = 0.0
+        if self.state in (STATE_PERCH,):
+            self.state = STATE_PERCH_FALL
+
+    def _update_perch(self, mx: int, my: int) -> None:
+        if self.state == STATE_PERCH_FALL:
+            self.fall_vy += float(self.cfg["WINDOW_PERCH_GRAVITY"]) * self.dt / 1000.0
+            self.y += self.fall_vy * self.dt / 1000.0
+            self._face(0.0, 1.0)
+            x0, y0, x1, y1 = self.bounds
+            if self.y >= y1 - self.pet_h:
+                self.y = float(y1 - self.pet_h)
+                self.fall_vy = 0.0
+                self.state = STATE_PET
+                self.stun_timer = float(self.cfg["FLING_STUN_MS"])
+                self._dizzy_after_stun = True
+                self.say("Ouch")
+            return
+        if self.state != STATE_PERCH:
+            return
+
+        self.perch_probe += self.dt
+        if self.perch_probe >= 400.0:
+            self.perch_probe = 0.0
+            # the window has to stay foreground: switch windows and the cat hops off
+            if foreground_hwnd() != self.perch_hwnd:
+                self._perch_leave()
+                return
+            rect = window_rect(self.perch_hwnd)
+            if not rect:
+                self._perch_leave()
+                return
+            self.perch_rect = rect
+
+        if not self.perch_rect:
+            self._perch_leave()
+            return
+        x0, y0, x1, y1 = self.perch_rect
+        self.target_x = max(float(x0) + 4, min(float(x1 - self.pet_w - 4), self.target_x))
+        self.target_y = max(float(self.bounds[1]), float(y0) - self.pet_h)
+
+        if self.perch_sitting:
+            # ride the window: snap to the bar, the window may be dragged around
+            self.x, self.y = self.target_x, self.target_y
+            self.perch_shuffle -= self.dt
+            if self.perch_shuffle <= 0:
+                self.perch_shuffle = float(random.randint(1600, 3600))
+                self.target_x = float(random.randint(int(x0) + 4,
+                                                     max(int(x0) + 4, int(x1 - self.pet_w - 4))))
+            self.perch_timer -= self.dt
+            if self.perch_timer <= 0:
+                self._perch_leave()
+            return
+
+        dx, dy = self.target_x - self.x, self.target_y - self.y
+        dist = math.hypot(dx, dy)
+        if dist <= 2.0:
+            self._perch_arrive()
+            return
+        step = float(self.cfg["BASE_SPEED"]) * float(self.cfg["WINDOW_PERCH_SPEED_MULT"]) * self.k
+        step = min(step, dist)
+        self._face(dx, dy)
+        self.x += dx / dist * step
+        self.y += dy / dist * step
 
     def _pick_dest(self) -> None:
         x0, y0, x1, y1 = self.bounds
@@ -4383,7 +4576,10 @@ class GnekoPet:
             return self.bank.special.get("pet") or self._walk_frame()
         if self.state == STATE_SPIN_ACTION:
             return self._walk_frame()
-        if self.state in (STATE_IDLE, STATE_SIT_ON_CURSOR, STATE_SIT_APPROACH):
+        if self.state == STATE_PERCH and not self.perch_sitting:
+            return self._walk_frame()
+        if self.state in (STATE_IDLE, STATE_SIT_ON_CURSOR, STATE_SIT_APPROACH,
+                          STATE_PERCH):
             awake = self.bank.special.get("awake")
             mati = self.bank.special.get("mati")
             if awake and mati:

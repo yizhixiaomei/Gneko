@@ -23,7 +23,11 @@ Based on Linux Oneko (the 1990 X11 desktop cat), rewritten with tkinter + Win32 
 - **Fling**：grab it and flick — it flies with inertia, bounces off screen edges, and is briefly stunned on landing
 - **Multi-cat networking**：UDP position broadcast — run two instances and they chase each other; a closed instance is forgotten after 2.5 s
 - **Stays out of your way**：click-through mode (`Ctrl+Alt+G` toggles it)
-- **Tunable**：40+ behaviour parameters in `Gneko_config.json`
+- **Only one cat**：single-instance lock (v2.0.5) — double-clicking twice won't stack two cats; `--allow-multi` bypasses it
+- **Knows when you leave**：3 minutes of no input and it curls up to sleep; move the mouse or keyboard and it wakes and stretches (v2.0.6)
+- **Tray resident**：a tray icon; left click calls it to your cursor, right click opens the same menu, plus a one-click autostart toggle (v2.0.6)
+- **Climbs windows**：now and then it climbs onto the title bar of the window you are using, follows it around, and drops off (with gravity) when you switch windows or it gets bored (v2.0.7)
+- **Tunable**：50+ behaviour parameters in `Gneko_config.json`
 - **9 preset skins**：orange, gray, pink, mint, sky, lavender, coffee, snow, ink — switch from the right-click menu
 
 ## Skins
@@ -242,6 +246,14 @@ The upper part of the right-click menu has a thin "Intimacy 42 / 100" progress b
 - Right click opens exactly the same menu the cat does (size, skins, toggles, plugins);
 - The "Tray icon" and "Start with Windows" toggles in that menu apply immediately. Autostart only writes the per-user `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value — no administrator rights — and turning it off deletes it cleanly.
 
+**Climbing windows (new in v2.0.7)**: when idle it looks at the window you have in front. If that window is wide and tall enough and its title bar is actually on screen, it has a 12% chance (`WINDOW_PERCH_CHANCE`) of deciding to climb up.
+
+- It walks to the window's lower-left corner first, then climbs up along the title bar at 1.4× walking speed (`WINDOW_PERCH_SPEED_MULT`), so you really see it move step by step;
+- Once on the bar it sits down for 4–11 seconds (`WINDOW_PERCH_SIT_MIN_MS` / `MAX_MS`), shuffling a little left and right as if looking for a comfortable spot;
+- It follows the window if the window moves. If you switch to another window (Alt+Tab) or it has sat long enough, it **falls with gravity** (`WINDOW_PERCH_GRAVITY`), gets stunned on landing, then gets up;
+- Each climb has a 25-second cooldown (`WINDOW_PERCH_COOLDOWN_MS`). The right-click menu has a "Climb windows" toggle if you don't want it;
+- Full-screen or maximized windows flush with the top edge are skipped (the title bar is off screen, so the cat would be invisible up there). Plugins get a `perch` event.
+
 ## Plugins (new in v2.0.4)
 
 Every folder under `plugins/` is one plugin (a packaged build copies the bundled samples next to the exe on first run, so you can edit them freely):
@@ -306,6 +318,12 @@ Missing keys in `Gneko_config.json` are filled with defaults; unknown keys are r
 | `IDLE_AWARE_ENABLE` | `true` | Away detection (Windows idle time; no effect on Linux) |
 | `IDLE_SLEEP_SEC` | `180` | Seconds without input before the cat naps |
 | `TRAY_ENABLE` | `true` | Tray icon in the notification area (also toggleable in the menu) |
+| `WINDOW_PERCH_ENABLE` | `true` | Master switch for window climbing (also in the menu) |
+| `WINDOW_PERCH_CHANCE` | `0.12` | Probability of deciding to climb on each idle decision |
+| `WINDOW_PERCH_SPEED_MULT` | `1.4` | Speed multiplier while climbing |
+| `WINDOW_PERCH_SIT_MIN_MS` / `MAX_MS` | `4000` / `11000` | How long it sits on the title bar |
+| `WINDOW_PERCH_COOLDOWN_MS` | `25000` | Cooldown after each climb |
+| `WINDOW_PERCH_GRAVITY` | `1600.0` | Gravity while falling off |
 | `ENABLE_MULTICAT_NET` | `true` | Multi-cat networking (UDP 58231) |
 
 The full list lives in `DEFAULT_CONFIG` at the top of `Gneko.py`.

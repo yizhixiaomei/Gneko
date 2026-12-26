@@ -41,7 +41,7 @@ def menu_items(api):            # 返回 [("菜单文字", 回调), ...]
     return []
 ```
 
-事件名：`feed`（放下鱼）、`eat`（吃到）、`catch`（抓到，`payload["kind"]` 是 `laser` 或 `cursor`）、`pet`（撸到呼噜）、`sleep`（去睡）、`drag_end`（拖完松手）、`tier_up`（亲密度跨档，v2.0.5，`payload = {"tier": "INTIMACY_TIER_1", "value": 21.0}`）、`away`（人走开了，v2.0.6）、`back`（人回来了）、`shutdown`（退出前）。
+事件名：`feed`（放下鱼）、`eat`（吃到）、`catch`（抓到，`payload["kind"]` 是 `laser` 或 `cursor`）、`pet`（撸到呼噜）、`sleep`（去睡）、`drag_end`（拖完松手）、`tier_up`（亲密度跨档，v2.0.5，`payload = {"tier": "INTIMACY_TIER_1", "value": 21.0}`）、`away`（人走开了，v2.0.6）、`back`（人回来了）、`perch`（爬上窗口标题栏了，v2.0.7，`payload = {"hwnd": 12345}`）、`shutdown`（退出前）。
 
 在 `on_event` 里再调 `api` 触发事件不会无限套娃：`emit` 有重入保护，第二层会被直接丢掉。
 
@@ -106,6 +106,6 @@ def on_load(api):
 
 One folder per plugin under `plugins/` (next to the exe in packaged builds), each with `plugin.json` and `plugin.py`. Hooks: `on_load(api)`, `on_tick(api, dt_ms)`, `on_event(api, name, payload)`, `menu_items(api)`. Events: `feed`, `eat`, `catch` (`payload["kind"]` = `laser`/`cursor`), `pet`, `sleep`, `drag_end`, `away`, `back`, `shutdown`.
 
-`api` is read-only state plus an allowlist of actions: `say`, `jump_to`, `do_action`, `go_sleep`, `wake_up`, `feed_at`, `add_intimacy`, `log`, plus `settings` / `save_settings()` for a plugin-private `settings.json` (new in v2.0.5) and `idle` (seconds since the user last touched the keyboard or mouse, new in v2.0.6). Events also include `tier_up` (intimacy crossing 20/50/80, `{"tier": ..., "value": ...}`) and `away` / `back` (the user left / came back). Emitting from inside an event handler is blocked on the second level. The pet object itself is never exposed, so a broken plugin cannot touch rendering, windows or saving. Exceptions are logged, and 5 consecutive failures in one plugin disable it automatically (`PLUGIN_FAIL_LIMIT`).
+`api` is read-only state plus an allowlist of actions: `say`, `jump_to`, `do_action`, `go_sleep`, `wake_up`, `feed_at`, `add_intimacy`, `log`, plus `settings` / `save_settings()` for a plugin-private `settings.json` (new in v2.0.5) and `idle` (seconds since the user last touched the keyboard or mouse, new in v2.0.6). Events also include `tier_up` (intimacy crossing 20/50/80, `{"tier": ..., "value": ...}`), `away` / `back` (the user left / came back), and `perch` (climbed onto a window title bar, `{"hwnd": ...}`, new in v2.0.7). Emitting from inside an event handler is blocked on the second level. The pet object itself is never exposed, so a broken plugin cannot touch rendering, windows or saving. Exceptions are logged, and 5 consecutive failures in one plugin disable it automatically (`PLUGIN_FAIL_LIMIT`).
 
 Samples: `hourly_chime` (speaks on the hour) and `sit_reminder` (sitting reminder whose interval is stored in its own `settings.json` and adjustable from the menu; reset by feeding the cat).
